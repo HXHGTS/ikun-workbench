@@ -11,3 +11,4 @@ pub-win/
 *.iml
 *.keystore
 *.jks
+__pycache__/
