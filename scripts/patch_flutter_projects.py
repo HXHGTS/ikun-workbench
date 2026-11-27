@@ -25,7 +25,7 @@ def patch_android():
     kt_dir.mkdir(parents=True, exist_ok=True)
     for name in ("MainActivity.kt", "KomiMedia.kt", "KomiService.kt"):
         shutil.copy2(ROOT / "native_android" / name, kt_dir / name)
-    print("Kotlin native bridge copied ✓")
+    print("Kotlin native bridge copied [OK]")
 
     # 2. 更新 AndroidManifest.xml
     manifest_path = android_dir / "app" / "src" / "main" / "AndroidManifest.xml"
@@ -58,7 +58,7 @@ def patch_android():
         mf = mf.replace("</application>", f"{service_decl}    </application>", 1)
 
     manifest_path.write_text(mf, encoding="utf-8")
-    print("AndroidManifest.xml patched ✓")
+    print("AndroidManifest.xml patched [OK]")
 
     # 3. 补丁 build.gradle.kts / build.gradle
     kts_path = android_dir / "app" / "build.gradle.kts"
@@ -95,13 +95,13 @@ def patch_android():
                 1,
             )
         kts_path.write_text(src, encoding="utf-8")
-        print("app/build.gradle.kts patched ✓")
+        print("app/build.gradle.kts patched [OK]")
     elif groovy_path.exists():
         src = groovy_path.read_text(encoding="utf-8")
         src = re.sub(r'applicationId\s+"[^"]+"', 'applicationId "ai.ikunattacker.ikunwb"', src)
         src = re.sub(r'minSdk\s+flutter\.minSdkVersion', 'minSdk 24', src)
         groovy_path.write_text(src, encoding="utf-8")
-        print("app/build.gradle patched ✓")
+        print("app/build.gradle patched [OK]")
 
     # 4. 还原原版图标资源
     backup_res = ROOT / "native_android" / "res_backup"
@@ -120,7 +120,7 @@ def patch_android():
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(p, dst)
                 copied += 1
-        print(f"Android launcher icons restored ✓ ({copied} files)")
+        print(f"Android launcher icons restored [OK] ({copied} files)")
 
 
 def patch_windows():
@@ -133,7 +133,7 @@ def patch_windows():
     ico_dst = win_dir / "runner" / "resources" / "app_icon.ico"
     if ico_src.exists() and ico_dst.parent.exists():
         shutil.copy2(ico_src, ico_dst)
-        print("Windows icon restored ✓")
+        print("Windows icon restored [OK]")
 
     # 2. 窗口标题 & 元信息
     main_cpp = win_dir / "runner" / "main.cpp"
@@ -162,7 +162,7 @@ endif()
         if "IKUN_CORE_DLL" not in c:
             c = c + "\n" + dll_block
             cmake_path.write_text(c, encoding="utf-8")
-            print("Windows CMakeLists.txt ikun_core.dll bundle rule injected ✓")
+            print("Windows CMakeLists.txt ikun_core.dll bundle rule injected [OK]")
 
 
 if __name__ == "__main__":
