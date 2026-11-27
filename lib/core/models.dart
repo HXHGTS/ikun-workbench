@@ -1,0 +1,492 @@
+import 'dart:convert';
+
+enum ProviderId {
+  openrouter,
+  cherryin,
+  aihubmix,
+  akile,
+  gemini;
+
+  String get label => switch (this) {
+        ProviderId.openrouter => 'OpenRouter',
+        ProviderId.cherryin => 'CherryIN',
+        ProviderId.aihubmix => 'AIHubMix',
+        ProviderId.akile => 'AkileAI',
+        ProviderId.gemini => 'Gemini 官方',
+      };
+
+  static ProviderId? tryParse(String? raw) {
+    if (raw == null) return null;
+    for (final v in values) {
+      if (v.name == raw) return v;
+    }
+    return null;
+  }
+}
+
+enum TaskKind { image, video }
+
+enum PromptLang {
+  zh,
+  en;
+
+  String get label => this == PromptLang.zh ? '中文' : 'English';
+}
+
+enum ProxyMode {
+  system,
+  custom,
+  none;
+
+  String get label => switch (this) {
+        ProxyMode.system => '系统代理',
+        ProxyMode.custom => '自定义代理',
+        ProxyMode.none => '不设置代理',
+      };
+}
+
+class WallpaperPreset {
+  final String id;
+  final String title;
+  final String subtitle;
+  final String landAsset;
+  final String portAsset;
+
+  const WallpaperPreset({
+    required this.id,
+    required this.title,
+    required this.subtitle,
+    required this.landAsset,
+    required this.portAsset,
+  });
+}
+
+const kWallpaperPresets = <WallpaperPreset>[
+  WallpaperPreset(
+    id: 'preset1',
+    title: '樱花黄昏教室',
+    subtitle: '伊旦校服 · 猫耳笔记本',
+    landAsset: 'assets/wallpapers/komi_1_land.webp',
+    portAsset: 'assets/wallpapers/komi_1_port.webp',
+  ),
+  WallpaperPreset(
+    id: 'preset2',
+    title: '夏夜花火祭典',
+    subtitle: '紫藤浴衣 · 黑猫巧克力',
+    landAsset: 'assets/wallpapers/komi_2_land.webp',
+    portAsset: 'assets/wallpapers/komi_2_port.webp',
+  ),
+  WallpaperPreset(
+    id: 'preset3',
+    title: '雨夜霓虹猫咖',
+    subtitle: '常服开衫 · 琉璃氛围',
+    landAsset: 'assets/wallpapers/komi_3_land.webp',
+    portAsset: 'assets/wallpapers/komi_3_port.webp',
+  ),
+];
+
+class ProviderConfig {
+  String key;
+  String baseUrl;
+  String imgModel;
+  String vidModel;
+  String chatModel;
+
+  ProviderConfig({
+    required this.key,
+    required this.baseUrl,
+    required this.imgModel,
+    required this.vidModel,
+    required this.chatModel,
+  });
+
+  Map<String, dynamic> toJson({bool includeKey = true}) => {
+        'key': includeKey ? key : '',
+        'baseUrl': baseUrl,
+        'imgModel': imgModel,
+        'vidModel': vidModel,
+        'chatModel': chatModel,
+      };
+
+  static ProviderConfig fromJson(
+    Map<String, dynamic> j,
+    ProviderConfig fallback,
+  ) {
+    return ProviderConfig(
+      key: (j['key'] as String?) ?? fallback.key,
+      baseUrl: ((j['baseUrl'] ?? j['base']) as String?)?.trim().isNotEmpty == true
+          ? ((j['baseUrl'] ?? j['base']) as String).trim()
+          : fallback.baseUrl,
+      imgModel: (j['imgModel'] as String?) ?? fallback.imgModel,
+      vidModel: (j['vidModel'] as String?) ?? fallback.vidModel,
+      chatModel: (j['chatModel'] as String?) ?? fallback.chatModel,
+    );
+  }
+}
+
+class ModelCacheEntry {
+  List<String> img;
+  List<String> vid;
+  List<String> chat;
+
+  ModelCacheEntry({
+    List<String>? img,
+    List<String>? vid,
+    List<String>? chat,
+  })  : img = img ?? [],
+        vid = vid ?? [],
+        chat = chat ?? [];
+
+  Map<String, dynamic> toJson() => {
+        'img': img,
+        'vid': vid,
+        'chat': chat,
+      };
+
+  static ModelCacheEntry fromJson(Map<String, dynamic>? j) {
+    if (j == null) return ModelCacheEntry();
+    return ModelCacheEntry(
+      img: (j['img'] as List?)?.map((e) => e.toString()).toList() ?? [],
+      vid: (j['vid'] as List?)?.map((e) => e.toString()).toList() ?? [],
+      chat: (j['chat'] as List?)?.map((e) => e.toString()).toList() ?? [],
+    );
+  }
+}
+
+class ProxySettings {
+  ProxyMode mode;
+  String scheme; // http, https, socks5, socks5h
+  String host;
+  int port;
+  String username;
+  String password;
+
+  ProxySettings({
+    this.mode = ProxyMode.system,
+    this.scheme = 'http',
+    this.host = '127.0.0.1',
+    this.port = 7890,
+    this.username = '',
+    this.password = '',
+  });
+
+  String get customUrl => host.trim().isEmpty ? '' : '$scheme://${host.trim()}:$port';
+
+  Map<String, dynamic> toJson() => {
+        'mode': mode.name,
+        'scheme': scheme,
+        'host': host,
+        'port': port,
+        'username': username,
+        'password': password,
+      };
+
+  static ProxySettings fromJson(Map<String, dynamic>? j) {
+    if (j == null) return ProxySettings();
+    final modeStr = j['mode'] as String? ?? 'system';
+    final mode = ProxyMode.values.firstWhere(
+      (e) => e.name == modeStr,
+      orElse: () => ProxyMode.system,
+    );
+    return ProxySettings(
+      mode: mode,
+      scheme: (j['scheme'] as String?) ?? 'http',
+      host: (j['host'] as String?) ?? '127.0.0.1',
+      port: (j['port'] as num?)?.toInt() ?? 7890,
+      username: (j['username'] as String?) ?? '',
+      password: (j['password'] as String?) ?? '',
+    );
+  }
+}
+
+class WallpaperSettings {
+  String mode; // preset1 | preset2 | preset3 | custom
+  String customPath;
+  double dim; // 0.0 - 0.80
+  double blur; // 0.0 - 28.0
+
+  WallpaperSettings({
+    this.mode = 'preset3',
+    this.customPath = '',
+    this.dim = 0.20,
+    this.blur = 11.0,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'mode': mode,
+        'customPath': customPath,
+        'dim': dim,
+        'blur': blur,
+      };
+
+  static WallpaperSettings fromJson(Map<String, dynamic>? j) {
+    if (j == null) return WallpaperSettings();
+    return WallpaperSettings(
+      mode: (j['mode'] as String?) ?? 'preset3',
+      customPath: (j['customPath'] as String?) ?? '',
+      dim: ((j['dim'] as num?)?.toDouble() ?? 0.20).clamp(0.0, 0.80),
+      blur: ((j['blur'] as num?)?.toDouble() ?? 11.0).clamp(0.0, 28.0),
+    );
+  }
+}
+
+class WorkbenchState {
+  ProviderId platform;
+  TaskKind task;
+  String ratio;
+  String customW;
+  String customH;
+  String imgRes;
+  String vidRes;
+  String customRes;
+  String effort;
+  bool transparent;
+  int n;
+  String dur;
+  String customDur;
+  String prompt;
+  PromptLang optimizeLang;
+  bool notifEnabled;
+  String notifPriority;
+  Map<ProviderId, ProviderConfig> platforms;
+  Map<ProviderId, ModelCacheEntry> modelCache;
+  ProxySettings proxy;
+  WallpaperSettings wallpaper;
+
+  WorkbenchState({
+    this.platform = ProviderId.openrouter,
+    this.task = TaskKind.image,
+    this.ratio = '',
+    this.customW = '',
+    this.customH = '',
+    this.imgRes = '',
+    this.vidRes = '',
+    this.customRes = '',
+    this.effort = '',
+    this.transparent = false,
+    this.n = 1,
+    this.dur = '',
+    this.customDur = '',
+    this.prompt = '',
+    this.optimizeLang = PromptLang.zh,
+    this.notifEnabled = true,
+    this.notifPriority = 'default',
+    Map<ProviderId, ProviderConfig>? platforms,
+    Map<ProviderId, ModelCacheEntry>? modelCache,
+    ProxySettings? proxy,
+    WallpaperSettings? wallpaper,
+  })  : platforms = platforms ?? defaultProviders(),
+        modelCache = modelCache ?? {},
+        proxy = proxy ?? ProxySettings(),
+        wallpaper = wallpaper ?? WallpaperSettings();
+
+  static Map<ProviderId, ProviderConfig> defaultProviders() => {
+        ProviderId.openrouter: ProviderConfig(
+          key: '',
+          baseUrl: 'https://openrouter.ai/api/v1',
+          imgModel: 'openai/gpt-image-2.5-flare',
+          vidModel: 'google/veo-3.1-fast',
+          chatModel: 'google/gemini-2.5-flash',
+        ),
+        ProviderId.cherryin: ProviderConfig(
+          key: '',
+          baseUrl: 'https://open.cherryin.net/v1',
+          imgModel: 'openai/gpt-image-2.5-flare',
+          vidModel: '',
+          chatModel: 'openai/gpt-4o-mini',
+        ),
+        ProviderId.aihubmix: ProviderConfig(
+          key: '',
+          baseUrl: 'https://api.inferera.com/v1',
+          imgModel: 'gemini-2.5-flash-image',
+          vidModel: 'wan2.6-t2v',
+          chatModel: 'gpt-4o-mini',
+        ),
+        ProviderId.akile: ProviderConfig(
+          key: '',
+          baseUrl: 'https://ai.akile.ai/v1',
+          imgModel: 'gpt-image-2.5-flare',
+          vidModel: '',
+          chatModel: 'gpt-4o-mini',
+        ),
+        ProviderId.gemini: ProviderConfig(
+          key: '',
+          baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+          imgModel: 'gemini-nano-banana-2.1',
+          vidModel: 'gemini-omni-1.2-flash',
+          chatModel: 'gemini-3.8-flash',
+        ),
+      };
+
+  ProviderConfig get curCfg => platforms[platform]!;
+
+  String toJsonString({bool includeKeys = true}) {
+    final pMap = <String, dynamic>{};
+    for (final e in platforms.entries) {
+      pMap[e.key.name] = e.value.toJson(includeKey: includeKeys);
+    }
+    final cMap = <String, dynamic>{};
+    for (final e in modelCache.entries) {
+      cMap[e.key.name] = e.value.toJson();
+    }
+    return jsonEncode({
+      'v': 2,
+      'platform': platform.name,
+      'task': task.name,
+      'ratio': ratio,
+      'customW': customW,
+      'customH': customH,
+      'imgRes': imgRes,
+      'vidRes': vidRes,
+      'customRes': customRes,
+      'effort': effort,
+      'transparent': transparent,
+      'n': n,
+      'dur': dur,
+      'customDur': customDur,
+      'prompt': prompt,
+      'optimizeLang': optimizeLang.name,
+      'notifEnabled': notifEnabled,
+      'notifPriority': notifPriority,
+      'platforms': pMap,
+      'modelCache': cMap,
+      'proxy': proxy.toJson(),
+      'wallpaper': wallpaper.toJson(),
+    });
+  }
+
+  static const _baseMigrate = {
+    'https://open.cherryin.cc/v1': 'https://open.cherryin.net/v1',
+    'https://aihubmix.com/v1': 'https://api.inferera.com/v1',
+  };
+
+  static WorkbenchState fromJsonMap(Map<String, dynamic> d) {
+    final defs = defaultProviders();
+    final rawPlatforms = d['platforms'] as Map<String, dynamic>? ?? {};
+    for (final id in ProviderId.values) {
+      final pj = rawPlatforms[id.name] as Map<String, dynamic>?;
+      if (pj != null) {
+        final cfg = ProviderConfig.fromJson(pj, defs[id]!);
+        final migrated = _baseMigrate[cfg.baseUrl];
+        if (migrated != null) cfg.baseUrl = migrated;
+        defs[id] = cfg;
+      }
+    }
+    final rawCache = d['modelCache'] as Map<String, dynamic>? ?? {};
+    final cache = <ProviderId, ModelCacheEntry>{};
+    for (final id in ProviderId.values) {
+      final cj = rawCache[id.name] as Map<String, dynamic>?;
+      if (cj != null) cache[id] = ModelCacheEntry.fromJson(cj);
+    }
+
+    // 兼容旧版随想：回退到 openrouter
+    final parsedPlatform = ProviderId.tryParse(d['platform'] as String?) ?? ProviderId.openrouter;
+    final parsedTask = (d['task'] == 'video') ? TaskKind.video : TaskKind.image;
+    final parsedLang = (d['optimizeLang'] == 'en') ? PromptLang.en : PromptLang.zh;
+
+    return WorkbenchState(
+      platform: parsedPlatform,
+      task: parsedTask,
+      ratio: (d['ratio'] as String?) ?? '',
+      customW: (d['customW'] as String?) ?? '',
+      customH: (d['customH'] as String?) ?? '',
+      imgRes: (d['imgRes'] as String?) ?? '',
+      vidRes: (d['vidRes'] as String?) ?? '',
+      customRes: (d['customRes'] as String?) ?? '',
+      effort: (d['effort'] as String?) ?? '',
+      transparent: d['transparent'] == true,
+      n: ((d['n'] as num?)?.toInt() ?? 1).clamp(1, 4),
+      dur: (d['dur'] as String?) ?? '',
+      customDur: (d['customDur'] as String?) ?? '',
+      prompt: (d['prompt'] as String?) ?? '',
+      optimizeLang: parsedLang,
+      notifEnabled: d['notifEnabled'] != false,
+      notifPriority: (d['notifPriority'] as String?) ?? 'default',
+      platforms: defs,
+      modelCache: cache,
+      proxy: ProxySettings.fromJson(d['proxy'] as Map<String, dynamic>?),
+      wallpaper: WallpaperSettings.fromJson(d['wallpaper'] as Map<String, dynamic>?),
+    );
+  }
+}
+
+class MediaResult {
+  final TaskKind kind;
+  final String platform;
+  final String model;
+  final String prompt;
+  final String filePath;
+  final String mime;
+  final String costText;
+  final int createdAt;
+
+  const MediaResult({
+    required this.kind,
+    required this.platform,
+    required this.model,
+    required this.prompt,
+    required this.filePath,
+    required this.mime,
+    required this.costText,
+    required this.createdAt,
+  });
+}
+
+class HistoryRecord {
+  final int? id;
+  final TaskKind kind;
+  final String platform;
+  final String model;
+  final String prompt;
+  final String filePath;
+  final String mime;
+  final String costText;
+  final int createdAt;
+
+  const HistoryRecord({
+    this.id,
+    required this.kind,
+    required this.platform,
+    required this.model,
+    required this.prompt,
+    required this.filePath,
+    required this.mime,
+    required this.costText,
+    required this.createdAt,
+  });
+
+  Map<String, Object?> toDbMap() => {
+        if (id != null) 'id': id,
+        'kind': kind.name,
+        'platform': platform,
+        'model': model,
+        'prompt': prompt,
+        'file_path': filePath,
+        'mime': mime,
+        'cost_text': costText,
+        'created_at': createdAt,
+      };
+
+  static HistoryRecord fromDbMap(Map<String, Object?> m) => HistoryRecord(
+        id: m['id'] as int?,
+        kind: (m['kind'] == 'video') ? TaskKind.video : TaskKind.image,
+        platform: (m['platform'] as String?) ?? '',
+        model: (m['model'] as String?) ?? '',
+        prompt: (m['prompt'] as String?) ?? '',
+        filePath: (m['file_path'] as String?) ?? '',
+        mime: (m['mime'] as String?) ?? 'image/png',
+        costText: (m['cost_text'] as String?) ?? '',
+        createdAt: (m['created_at'] as int?) ?? 0,
+      );
+
+  MediaResult toMediaResult() => MediaResult(
+        kind: kind,
+        platform: platform,
+        model: model,
+        prompt: prompt,
+        filePath: filePath,
+        mime: mime,
+        costText: costText,
+        createdAt: createdAt,
+      );
+}

@@ -1,0 +1,1357 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+import '../core/models.dart';
+import '../core/prompt_optimizer.dart';
+import '../core/rust_bridge.dart';
+import '../core/storage.dart';
+
+class GenImageParams {
+  final String model;
+  final String prompt;
+  final List<String> refPaths;
+  final String ratio;
+  final List<int>? wh;
+  final String res;
+  final String effort;
+  final bool transparent;
+  final int n;
+
+  const GenImageParams({
+    required this.model,
+    required this.prompt,
+    required this.refPaths,
+    required this.ratio,
+    this.wh,
+    required this.res,
+    required this.effort,
+    required this.transparent,
+    required this.n,
+  });
+}
+
+class GenVideoParams {
+  final String model;
+  final String prompt;
+  final List<String> refPaths;
+  final String ratio;
+  final List<int>? wh;
+  final String res;
+  final String dur;
+
+  const GenVideoParams({
+    required this.model,
+    required this.prompt,
+    required this.refPaths,
+    required this.ratio,
+    this.wh,
+    required this.res,
+    required this.dur,
+  });
+}
+
+class VideoJob {
+  final String id;
+  final String pollUrl;
+  final String mode; // "openrouter" | "sora" | "gemini_interactions" | "gemini_veo"
+  final String? inlineVideoB64;
+  final String? immediateUrl;
+  final String? immediateCost;
+
+  const VideoJob({
+    required this.id,
+    required this.pollUrl,
+    required this.mode,
+    this.inlineVideoB64,
+    this.immediateUrl,
+    this.immediateCost,
+  });
+}
+
+class VideoPollResult {
+  final String status; // pending | completed | failed | cancelled
+  final String? url;
+  final String? inlineB64;
+  final String? error;
+  final String costText;
+
+  const VideoPollResult({
+    required this.status,
+    this.url,
+    this.inlineB64,
+    this.error,
+    this.costText = '',
+  });
+}
+
+class ResCapabilities {
+  final List<String> modes;
+  final String note;
+  const ResCapabilities(this.modes, this.note);
+}
+
+class ProviderService {
+  static const Map<String, List<int>> ratios = {
+    '1:1': [1024, 1024],
+    '3:2': [1216, 832],
+    '2:3': [832, 1216],
+    '4:3': [1152, 864],
+    '3:4': [864, 1152],
+    '16:9': [1344, 768],
+    '9:16': [768, 1344],
+    '21:9': [1536, 640],
+  };
+
+  static const Map<String, List<int>> vidSizes = {
+    '16:9': [1280, 720],
+    '9:16': [720, 1280],
+    '1:1': [1024, 1024],
+  };
+
+  static const resList = ['', '720p', '1080p', '2K', '4K', '8K', 'custom'];
+  static const orVidRes = ['720p', '1080p', '4K'];
+  static const geminiImgRes = ['', '512', '1K', '2K', '4K'];
+  static const geminiVidRes = ['', '720p', '1080p'];
+
+  static const _resPx = {
+    '720p': 1280,
+    '1080p': 1920,
+    '2K': 2560,
+    '4K': 3840,
+    '8K': 7680,
+  };
+
+  static const _resStd = {
+    '720p': [1280, 720],
+    '1080p': [1920, 1080],
+    '2K': [2560, 1440],
+    '4K': [3840, 2160],
+    '8K': [7680, 4320],
+  };
+
+  static List<String> defaultImgModels(ProviderId id) => switch (id) {
+        ProviderId.openrouter => [
+            'openai/gpt-image-2.5-flare',
+            'openai/gpt-image-2',
+            'openai/gpt-image-1.5',
+            'google/gemini-2.5-flash-image',
+          ],
+        ProviderId.cherryin => [
+            'openai/gpt-image-2.5-flare',
+            'openai/gpt-image-2',
+            'google/gemini-2.5-flash-image',
+            'google/gemini-3-pro-image-preview',
+            'bytedance/seedream-4.5',
+            'qwen/qwen-image',
+          ],
+        ProviderId.aihubmix => [
+            'gemini-3.1-flash-image',
+            'gemini-3-pro-image',
+            'gemini-2.5-flash-image',
+            'gemini-3.1-flash-lite-image',
+          ],
+        ProviderId.akile => [
+            'gpt-image-2.5-flare',
+            'gpt-image-2',
+            'gpt-image-2.5-sunburst',
+          ],
+        ProviderId.gemini => [
+            'gemini-nano-banana-2.1',
+            'gemini-3.1-flash-image',
+            'gemini-3.1-flash-lite-image',
+            'gemini-3-pro-image',
+            'gemini-2.5-flash-image',
+          ],
+      };
+
+  static List<String> defaultVidModels(ProviderId id) => switch (id) {
+        ProviderId.openrouter => [
+            'google/veo-3.1-fast',
+            'bytedance/seedance-2.5-fast',
+          ],
+        ProviderId.aihubmix => [
+            'wan2.6-t2v',
+            'veo-3.1-fast-generate-preview',
+            'sora-2',
+            'kling-v2-6',
+            'doubao-seedance-2-0-260128',
+          ],
+        ProviderId.gemini => [
+            'gemini-omni-1.2-flash',
+            'gemini-omni-1.1-flash',
+          ],
+        _ => [],
+      };
+
+  static List<String> defaultChatModels(ProviderId id) => switch (id) {
+        ProviderId.openrouter => [
+            'google/gemini-2.5-flash',
+            'openai/gpt-4o-mini',
+            'deepseek/deepseek-chat',
+            'anthropic/claude-sonnet-4',
+          ],
+        ProviderId.cherryin => [
+            'openai/gpt-4o-mini',
+            'google/gemini-2.5-flash',
+            'deepseek/deepseek-chat',
+          ],
+        ProviderId.aihubmix => [
+            'gpt-4o-mini',
+            'gemini-2.5-flash',
+            'deepseek-chat',
+          ],
+        ProviderId.akile => [
+            'gpt-4o-mini',
+            'gpt-4.1-mini',
+            'deepseek-chat',
+          ],
+        ProviderId.gemini => [
+            'gemini-3.8-flash',
+            'gemini-3.6-flash',
+            'gemini-3.5-flash-lite',
+            'gemini-3.1-pro-preview',
+            'gemini-2.5-flash',
+          ],
+      };
+
+  static bool supportsVideo(ProviderId id) =>
+      id == ProviderId.openrouter || id == ProviderId.aihubmix || id == ProviderId.gemini;
+
+  static String? videoNote(ProviderId id) => switch (id) {
+        ProviderId.cherryin => 'CherryIN 暂未提供统一视频端点，视频请用 OpenRouter / AIHubMix / Gemini 官方',
+        ProviderId.akile => 'AkileAI 平台不提供视频模型，视频请用 OpenRouter / AIHubMix / Gemini 官方',
+        _ => null,
+      };
+
+  static bool supportsBalance(ProviderId id) =>
+      id != ProviderId.akile && id != ProviderId.gemini;
+
+  static ResCapabilities resCaps(ProviderId id, TaskKind task, String model) {
+    final m = model.toLowerCase();
+    if (task == TaskKind.video) {
+      if (!supportsVideo(id)) {
+        return ResCapabilities(const [''], '${id.label} 无视频生成');
+      }
+      if (id == ProviderId.openrouter) {
+        return const ResCapabilities(
+          ['', '720p', '1080p', '4K'],
+          'OpenRouter 支持 720p / 1080p / 4K（resolution 参数）',
+        );
+      }
+      if (id == ProviderId.gemini) {
+        return const ResCapabilities(
+          geminiVidRes,
+          'Gemini Omni Flash 支持默认 / 720p / 1080p（官方 API）',
+        );
+      }
+      return const ResCapabilities(resList, '以 宽x高 提交，超档位由上游校验');
+    }
+
+    switch (id) {
+      case ProviderId.openrouter:
+        return const ResCapabilities([''], 'OpenRouter 图像端点像素由比例决定，无分辨率参数');
+      case ProviderId.gemini:
+        if (m.contains('2.5-flash-image')) {
+          return const ResCapabilities([''], 'gemini-2.5-flash-image 仅支持默认 1K 档位');
+        }
+        if (m.contains('3.1-flash-image')) {
+          return const ResCapabilities(
+            geminiImgRes,
+            '支持 512 / 1K / 2K / 4K（Gemini 官方 imageSize）',
+          );
+        }
+        return const ResCapabilities(
+          ['', '1K', '2K', '4K'],
+          '支持 1K / 2K / 4K（Gemini 官方 imageSize）',
+        );
+      case ProviderId.akile:
+        return const ResCapabilities(resList, 'gpt-image 系：尺寸自动归一到官方档（1024/1536）');
+      case ProviderId.cherryin:
+        return const ResCapabilities(resList, 'gpt-image 系自动归档；qwen/seedream/wan 系按像素提交');
+      case ProviderId.aihubmix:
+        if (RegExp(r'gpt-image|dall-e|gemini').hasMatch(m)) {
+          return const ResCapabilities([''], '该模型不支持分辨率参数（固定尺寸档）');
+        }
+        return const ResCapabilities(['', '720p', '1080p', '2K', '4K'], '720P/1080P 按 1K 档提交，上限 4K');
+    }
+  }
+
+  static List<int>? calcResPixels(String res, double ratioFloat) {
+    final base = _resPx[res];
+    if (base == null) return null;
+    double w, h;
+    if (ratioFloat >= 1) {
+      w = base.toDouble();
+      h = base / ratioFloat;
+    } else {
+      h = base.toDouble();
+      w = base * ratioFloat;
+    }
+    return [
+      math.max(256, (w / 32).round() * 32),
+      math.max(256, (h / 32).round() * 32),
+    ];
+  }
+
+  static List<int>? calcVideoWH(String res, double ratioFloat) {
+    final std = _resStd[res];
+    if (std == null) return null;
+    if ((ratioFloat - 16 / 9).abs() < 0.02) return std;
+    double w, h;
+    if (ratioFloat >= 1) {
+      w = std[0].toDouble();
+      h = std[0] / ratioFloat;
+    } else {
+      h = std[1].toDouble();
+      w = std[1] * ratioFloat;
+    }
+    return [w.round(), h.round()];
+  }
+
+  static String? _sizeFor(String model, List<int>? wh) {
+    if (wh == null || wh.length < 2) return null;
+    final w = wh[0], h = wh[1];
+    if (w <= 0 || h <= 0) return null;
+    final m = model.toLowerCase();
+    final r = w / h;
+    if (m.contains('gpt-image') || m.contains('flare')) {
+      return (r - 1).abs() < 0.16 ? '1024x1024' : (r > 1 ? '1536x1024' : '1024x1536');
+    }
+    if (m.contains('dall-e')) {
+      if (r > 1.15) return '1792x1024';
+      if (r < 0.87) return '1024x1792';
+      return '1024x1024';
+    }
+    return '${w}x$h';
+  }
+
+  static String _cleanBase(String base) => base.trim().replaceAll(RegExp(r'/+$'), '');
+
+  static Map<String, String> _authHeaders(ProviderId id, String key, {bool jsonBody = false}) {
+    final h = <String, String>{};
+    if (id == ProviderId.gemini) {
+      if (key.isNotEmpty) h['x-goog-api-key'] = key;
+    } else {
+      if (key.isNotEmpty) h['Authorization'] = 'Bearer $key';
+      h['X-Title'] = 'Komi-Workbench';
+    }
+    if (jsonBody) h['Content-Type'] = 'application/json';
+    return h;
+  }
+
+  static String _fmtErr(RustHttpResponse r) {
+    if (r.error != null && r.error!.isNotEmpty) return r.error!;
+    final b = r.jsonBody;
+    if (b is Map) {
+      final err = b['error'];
+      if (err is Map && err['message'] != null) {
+        return 'HTTP ${r.status}: ${err['message']}';
+      }
+      if (err is String && err.isNotEmpty) {
+        return 'HTTP ${r.status}: $err';
+      }
+      if (b['errors'] is List && (b['errors'] as List).isNotEmpty) {
+        final first = (b['errors'] as List).first;
+        if (first is Map && first['message'] != null) {
+          return 'HTTP ${r.status}: ${first['message']}';
+        }
+        return 'HTTP ${r.status}: ${jsonEncode(first)}';
+      }
+      if (b['message'] != null) return 'HTTP ${r.status}: ${b['message']}';
+      return 'HTTP ${r.status}: ${jsonEncode(b).substring(0, math.min(360, jsonEncode(b).length))}';
+    }
+    final t = r.bodyText ?? '';
+    return 'HTTP ${r.status} ${t.substring(0, math.min(260, t.length))}';
+  }
+
+  static Future<({String mime, String b64})> _readFileB64(String filePath) async {
+    final bytes = await File(filePath).readAsBytes();
+    final lower = filePath.toLowerCase();
+    final mime = lower.endsWith('.png')
+        ? 'image/png'
+        : (lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg');
+    return (mime: mime, b64: base64Encode(bytes));
+  }
+
+  static Future<String> _readFileDataUrl(String filePath) async {
+    final r = await _readFileB64(filePath);
+    return 'data:${r.mime};base64,${r.b64}';
+  }
+
+  /* ═══════════ 模型在线拉取 ═══════════ */
+  static Future<ModelCacheEntry> fetchModels({
+    required ProviderId id,
+    required ProviderConfig cfg,
+    required ProxySettings proxy,
+  }) async {
+    final base = _cleanBase(cfg.baseUrl);
+    if (id == ProviderId.gemini) {
+      final all = <Map<String, dynamic>>[];
+      String? pageToken;
+      for (var page = 0; page < 5; page++) {
+        final q = pageToken == null ? 'pageSize=200' : 'pageSize=200&pageToken=${Uri.encodeComponent(pageToken)}';
+        final r = await RustHttpClient.request(
+          method: 'GET',
+          url: '$base/models?$q',
+          headers: _authHeaders(id, cfg.key),
+          proxy: proxy,
+          timeoutMs: 60000,
+        );
+        if (!r.ok) throw Exception(_fmtErr(r));
+        final b = r.jsonBody as Map<String, dynamic>? ?? {};
+        final list = (b['models'] as List? ?? []).cast<Map<String, dynamic>>();
+        all.addAll(list);
+        pageToken = b['nextPageToken'] as String?;
+        if (pageToken == null || pageToken.isEmpty) break;
+      }
+
+      final imgs = <String>[];
+      final vids = <String>[];
+      final chats = <String>[];
+      for (final m in all) {
+        final rawName = (m['name'] as String? ?? '').replaceFirst(RegExp(r'^models/'), '');
+        if (rawName.isEmpty) continue;
+        final lower = rawName.toLowerCase();
+        final methods = (m['supportedGenerationMethods'] as List? ?? []).map((e) => e.toString()).toList();
+        if (lower.contains('image') || lower.contains('nano-banana') || lower.contains('imagen')) {
+          imgs.add(rawName);
+        } else if (lower.contains('omni') || lower.contains('veo')) {
+          vids.add(rawName);
+        } else if (methods.contains('generateContent') &&
+            !RegExp(r'tts|transcribe|embedding|robotics|lyria|computer-use|native-audio').hasMatch(lower)) {
+          chats.add(rawName);
+        }
+      }
+      return ModelCacheEntry(
+        img: imgs.isNotEmpty ? imgs : defaultImgModels(id),
+        vid: vids.isNotEmpty ? vids : defaultVidModels(id),
+        chat: chats.isNotEmpty ? chats : defaultChatModels(id),
+      );
+    }
+
+    // OpenAI 兼容系 (/models)
+    final r = await RustHttpClient.request(
+      method: 'GET',
+      url: '$base/models',
+      headers: _authHeaders(id, cfg.key),
+      proxy: proxy,
+      timeoutMs: 60000,
+    );
+    if (!r.ok) throw Exception(_fmtErr(r));
+    final b = r.jsonBody as Map<String, dynamic>? ?? {};
+    final data = (b['data'] as List? ?? []);
+
+    final img = <String>[];
+    final vid = <String>[];
+    final chat = <String>[];
+    final nonChatRe = RegExp(
+      r't2v|i2v|video|sora|kling|veo|seedance|hailuo|wan\d|image|dall|flux|seedream|imagen|banana|embed|whisper|tts|audio|moderation',
+      caseSensitive: false,
+    );
+    final imgRe = RegExp(r'image|dall|flux|seedream|imagen|banana|wan.*t2i', caseSensitive: false);
+    final vidRe = RegExp(r't2v|i2v|video|sora|kling|veo|seedance|hailuo', caseSensitive: false);
+
+    for (final item in data) {
+      if (item is! Map) continue;
+      final mid = item['id']?.toString() ?? '';
+      if (mid.isEmpty) continue;
+      final arch = item['architecture'];
+      final outMods = arch is Map && arch['output_modalities'] is List
+          ? (arch['output_modalities'] as List).map((e) => e.toString()).toList()
+          : <String>[];
+
+      if (id == ProviderId.openrouter) {
+        if (outMods.contains('image')) img.add(mid);
+        if (outMods.contains('text') && !outMods.contains('image') && !vidRe.hasMatch(mid)) {
+          chat.add(mid);
+        }
+      } else {
+        if (imgRe.hasMatch(mid) && !vidRe.hasMatch(mid)) {
+          img.add(mid);
+        } else if (vidRe.hasMatch(mid)) {
+          vid.add(mid);
+        } else if (!nonChatRe.hasMatch(mid)) {
+          chat.add(mid);
+        }
+      }
+    }
+
+    if (id == ProviderId.openrouter) {
+      final vr = await RustHttpClient.request(
+        method: 'GET',
+        url: '$base/videos/models',
+        headers: _authHeaders(id, cfg.key),
+        proxy: proxy,
+        timeoutMs: 60000,
+      );
+      if (vr.ok && vr.jsonBody is Map) {
+        final vdata = (vr.jsonBody as Map)['data'] as List? ?? [];
+        for (final v in vdata) {
+          if (v is Map && v['id'] != null) vid.add(v['id'].toString());
+        }
+      }
+    }
+
+    final allIds = data.whereType<Map>().map((e) => e['id']?.toString() ?? '').where((s) => s.isNotEmpty).toList();
+    return ModelCacheEntry(
+      img: img.isNotEmpty ? img.toSet().toList() : allIds,
+      vid: vid.toSet().toList(),
+      chat: chat.isNotEmpty ? chat.toSet().toList() : allIds,
+    );
+  }
+
+  /* ═══════════ 余额查询 ═══════════ */
+  static Future<String> fetchBalance({
+    required ProviderId id,
+    required ProviderConfig cfg,
+    required ProxySettings proxy,
+  }) async {
+    if (cfg.key.isEmpty) return '填写 Key 后可查余额';
+    if (id == ProviderId.akile) return 'AkileAI 无统一余额接口（见平台控制台）';
+    if (id == ProviderId.gemini) return 'Gemini 官方 API 无余额接口（见 Google AI Studio）';
+
+    final base = _cleanBase(cfg.baseUrl);
+    if (id == ProviderId.openrouter) {
+      final r = await RustHttpClient.request(
+        method: 'GET',
+        url: '$base/credits',
+        headers: _authHeaders(id, cfg.key),
+        proxy: proxy,
+        timeoutMs: 30000,
+      );
+      if (!r.ok) throw Exception(_fmtErr(r));
+      final d = (r.jsonBody as Map?)?['data'] as Map? ?? {};
+      final total = (d['total_credits'] as num?)?.toDouble() ?? 0.0;
+      final used = (d['total_usage'] as num?)?.toDouble() ?? 0.0;
+      return '\$${(total - used).toStringAsFixed(2)}（总额 \$${total.toStringAsFixed(2)} · 已用 \$${used.toStringAsFixed(2)}）';
+    }
+
+    // CherryIN / AIHubMix: New API billing
+    final s = await RustHttpClient.request(
+      method: 'GET',
+      url: '$base/dashboard/billing/subscription',
+      headers: _authHeaders(id, cfg.key),
+      proxy: proxy,
+      timeoutMs: 30000,
+    );
+    if (!s.ok) {
+      if (s.status == 404) return '该平台未提供余额查询接口';
+      throw Exception(_fmtErr(s));
+    }
+    final sb = s.jsonBody as Map? ?? {};
+    final hard = ((sb['hard_limit_usd'] ?? sb['system_hard_limit_usd']) as num?)?.toDouble() ?? 0.0;
+    final hardTxt = hard >= 1e8 ? '无限' : '\$${hard.toStringAsFixed(2)}';
+    final now = DateTime.now();
+    final end = now.add(const Duration(days: 1)).toIso8601String().substring(0, 10);
+    final u = await RustHttpClient.request(
+      method: 'GET',
+      url: '$base/dashboard/billing/usage?start_date=${now.year}-01-01&end_date=$end',
+      headers: _authHeaders(id, cfg.key),
+      proxy: proxy,
+      timeoutMs: 30000,
+    );
+    double? used;
+    if (u.ok && u.jsonBody is Map && (u.jsonBody as Map)['total_usage'] != null) {
+      used = (((u.jsonBody as Map)['total_usage'] as num).toDouble()) / 100.0;
+    }
+    return used != null ? '令牌额度 $hardTxt · 已用 \$${used.toStringAsFixed(2)}' : '令牌额度 $hardTxt';
+  }
+
+  static Future<double?> _usageTotal(ProviderId id, ProviderConfig cfg, ProxySettings proxy) async {
+    if (id != ProviderId.cherryin && id != ProviderId.aihubmix) return null;
+    try {
+      final base = _cleanBase(cfg.baseUrl);
+      final r = await RustHttpClient.request(
+        method: 'GET',
+        url: '$base/dashboard/billing/usage?start_date=2026-01-01&end_date=2099-12-31',
+        headers: _authHeaders(id, cfg.key),
+        proxy: proxy,
+        timeoutMs: 15000,
+      );
+      if (r.ok && r.jsonBody is Map && (r.jsonBody as Map)['total_usage'] != null) {
+        return ((r.jsonBody as Map)['total_usage'] as num).toDouble();
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static String _extractCostText(dynamic body, {double? diffCents}) {
+    double? usd;
+    int? tokens;
+    bool approx = false;
+    if (body is Map) {
+      final u = body['usage'];
+      if (u is Map) {
+        if (u['cost'] is num) usd = (u['cost'] as num).toDouble();
+        else if (u['total_cost'] is num) usd = (u['total_cost'] as num).toDouble();
+        tokens = (u['output_tokens'] as num?)?.toInt() ??
+            (u['total_tokens'] as num?)?.toInt() ??
+            (u['outputTokenCount'] as num?)?.toInt() ??
+            (u['totalTokenCount'] as num?)?.toInt();
+      }
+      if (usd == null && body['cost'] is num) usd = (body['cost'] as num).toDouble();
+      final um = body['usageMetadata'];
+      if (um is Map) {
+        tokens ??= (um['candidatesTokenCount'] as num?)?.toInt() ?? (um['totalTokenCount'] as num?)?.toInt();
+      }
+    }
+    if (usd == null && diffCents != null && diffCents > 0.0001) {
+      usd = diffCents / 100.0;
+      approx = true;
+    }
+    final parts = <String>[];
+    if (usd != null) parts.add('${approx ? '≈' : ''}\$${usd.toStringAsFixed(4)}');
+    if (tokens != null && tokens > 0) parts.add('$tokens tok');
+    return parts.isEmpty ? '' : ' · 💰 ${parts.join(' · ')}';
+  }
+
+  /* ═══════════ 提示词优化 ═══════════ */
+  static Future<String> optimizePrompt({
+    required ProviderId id,
+    required ProviderConfig cfg,
+    required ProxySettings proxy,
+    required TaskKind task,
+    required PromptLang lang,
+    required String inputPrompt,
+  }) async {
+    if (cfg.key.trim().isEmpty) throw Exception('请先填写 ${id.label} 的 API Key');
+    final chatModel = cfg.chatModel.trim();
+    if (chatModel.isEmpty) throw Exception('请先选择或填写对话模型 ID');
+    final sys = PromptOptimizerPrompts.buildSystemPrompt(task, lang);
+    final base = _cleanBase(cfg.baseUrl);
+
+    String out = '';
+    if (id == ProviderId.gemini) {
+      final payload = {
+        'systemInstruction': {
+          'parts': [
+            {'text': sys}
+          ],
+        },
+        'contents': [
+          {
+            'role': 'user',
+            'parts': [
+              {'text': inputPrompt}
+            ],
+          }
+        ],
+      };
+      final r = await RustHttpClient.request(
+        method: 'POST',
+        url: '$base/models/$chatModel:generateContent',
+        headers: _authHeaders(id, cfg.key, jsonBody: true),
+        body: jsonEncode(payload),
+        proxy: proxy,
+        timeoutMs: 90000,
+      );
+      if (!r.ok) throw Exception(_fmtErr(r));
+      final b = r.jsonBody as Map? ?? {};
+      final cands = b['candidates'] as List? ?? [];
+      if (cands.isNotEmpty && cands.first is Map) {
+        final parts = ((cands.first as Map)['content'] as Map?)?['parts'] as List? ?? [];
+        out = parts
+            .whereType<Map>()
+            .where((p) => p['thought'] != true && p['text'] != null)
+            .map((p) => p['text'].toString())
+            .join('\n');
+      }
+    } else {
+      final payload = {
+        'model': chatModel,
+        'messages': [
+          {'role': 'system', 'content': sys},
+          {'role': 'user', 'content': inputPrompt},
+        ],
+        'temperature': 0.7,
+      };
+      final r = await RustHttpClient.request(
+        method: 'POST',
+        url: '$base/chat/completions',
+        headers: _authHeaders(id, cfg.key, jsonBody: true),
+        body: jsonEncode(payload),
+        proxy: proxy,
+        timeoutMs: 90000,
+      );
+      if (!r.ok) throw Exception(_fmtErr(r));
+      final b = r.jsonBody as Map? ?? {};
+      final choices = b['choices'] as List? ?? [];
+      if (choices.isNotEmpty && choices.first is Map) {
+        final msg = (choices.first as Map)['message'] as Map?;
+        final content = msg?['content'];
+        if (content is String) {
+          out = content;
+        } else if (content is List) {
+          out = content.whereType<Map>().map((c) => c['text']?.toString() ?? '').join('\n');
+        }
+      }
+    }
+
+    out = out.trim();
+    // 清理偶发代码块包裹
+    out = out.replaceFirst(RegExp(r'^```[a-zA-Z]*\s*'), '').replaceFirst(RegExp(r'\s*```$'), '').trim();
+    if (out.isEmpty) throw Exception('对话模型未返回有效提示词');
+    return out;
+  }
+
+  /* ═══════════ 图像生成 ═══════════ */
+  static Future<List<MediaResult>> generateImages({
+    required ProviderId id,
+    required ProviderConfig cfg,
+    required ProxySettings proxy,
+    required GenImageParams p,
+  }) async {
+    final base = _cleanBase(cfg.baseUrl);
+    final rawItems = <({String? b64, String? url, String mime})>[];
+    dynamic lastBody;
+    final u0 = await _usageTotal(id, cfg, proxy);
+
+    if (id == ProviderId.gemini) {
+      final mLower = p.model.toLowerCase();
+      if (mLower.startsWith('imagen')) {
+        final body = <String, dynamic>{
+          'instances': [
+            {'prompt': p.prompt}
+          ],
+          'parameters': {
+            'sampleCount': p.n,
+            if (p.ratio.isNotEmpty && p.ratio != 'custom') 'aspectRatio': p.ratio,
+          },
+        };
+        final r = await RustHttpClient.request(
+          method: 'POST',
+          url: '$base/models/${p.model}:predict',
+          headers: _authHeaders(id, cfg.key, jsonBody: true),
+          body: jsonEncode(body),
+          proxy: proxy,
+          timeoutMs: 300000,
+        );
+        if (!r.ok) throw Exception(_fmtErr(r));
+        lastBody = r.jsonBody;
+        final preds = (lastBody as Map?)?['predictions'] as List? ?? [];
+        for (final pr in preds) {
+          if (pr is Map && pr['bytesBase64Encoded'] != null) {
+            rawItems.add((
+              b64: pr['bytesBase64Encoded'].toString(),
+              url: null,
+              mime: pr['mimeType']?.toString() ?? 'image/png',
+            ));
+          }
+        }
+      } else {
+        // Gemini 原生图像模型 (:generateContent)
+        final parts = <Map<String, dynamic>>[];
+        for (final rp in p.refPaths) {
+          final f = await _readFileB64(rp);
+          parts.add({
+            'inline_data': {'mime_type': f.mime, 'data': f.b64}
+          });
+        }
+        parts.add({'text': p.prompt});
+
+        final imgCfg = <String, dynamic>{};
+        if (p.ratio.isNotEmpty && p.ratio != 'custom') imgCfg['aspectRatio'] = p.ratio;
+        if (p.res.isNotEmpty && p.res != 'custom' && !mLower.contains('2.5-flash-image')) {
+          imgCfg['imageSize'] = p.res;
+        }
+        final genCfg = <String, dynamic>{
+          'responseModalities': ['TEXT', 'IMAGE'],
+          if (imgCfg.isNotEmpty) 'imageConfig': imgCfg,
+        };
+        final body = {
+          'contents': [
+            {'role': 'user', 'parts': parts}
+          ],
+          'generationConfig': genCfg,
+        };
+
+        final rounds = p.n.clamp(1, 4);
+        for (var i = 0; i < rounds; i++) {
+          final r = await RustHttpClient.request(
+            method: 'POST',
+            url: '$base/models/${p.model}:generateContent',
+            headers: _authHeaders(id, cfg.key, jsonBody: true),
+            body: jsonEncode(body),
+            proxy: proxy,
+            timeoutMs: 300000,
+          );
+          if (!r.ok) {
+            if (rawItems.isNotEmpty) break;
+            throw Exception(_fmtErr(r));
+          }
+          lastBody = r.jsonBody;
+          final cands = (lastBody as Map?)?['candidates'] as List? ?? [];
+          for (final c in cands) {
+            if (c is! Map) continue;
+            final cParts = (c['content'] as Map?)?['parts'] as List? ?? [];
+            for (final cp in cParts) {
+              if (cp is! Map || cp['thought'] == true) continue;
+              final inl = cp['inlineData'] ?? cp['inline_data'];
+              if (inl is Map && inl['data'] != null) {
+                rawItems.add((
+                  b64: inl['data'].toString(),
+                  url: null,
+                  mime: (inl['mimeType'] ?? inl['mime_type'] ?? 'image/png').toString(),
+                ));
+              }
+            }
+          }
+        }
+      }
+    } else if (id == ProviderId.openrouter) {
+      final refUrls = [for (final rp in p.refPaths) await _readFileDataUrl(rp)];
+      final body = <String, dynamic>{
+        'model': p.model,
+        'prompt': p.prompt,
+        if (p.n > 1) 'n': p.n,
+        if (refUrls.isNotEmpty)
+          'input_references': refUrls.map((u) => {'type': 'image_url', 'image_url': {'url': u}}).toList(),
+        if (p.wh != null && p.ratio.isNotEmpty && p.ratio != 'custom') 'aspect_ratio': p.ratio,
+        if (p.effort.isNotEmpty) 'quality': p.effort,
+        if (p.transparent) 'background': 'transparent',
+      };
+      var r = await RustHttpClient.request(
+        method: 'POST',
+        url: '$base/images',
+        headers: _authHeaders(id, cfg.key, jsonBody: true),
+        body: jsonEncode(body),
+        proxy: proxy,
+        timeoutMs: 300000,
+      );
+      if (r.status == 404 || r.status == 405) {
+        body.remove('aspect_ratio');
+        body.remove('background');
+        body.remove('quality');
+        r = await RustHttpClient.request(
+          method: 'POST',
+          url: '$base/images/generations',
+          headers: _authHeaders(id, cfg.key, jsonBody: true),
+          body: jsonEncode(body),
+          proxy: proxy,
+          timeoutMs: 300000,
+        );
+      }
+      if (!r.ok) throw Exception(_fmtErr(r));
+      lastBody = r.jsonBody;
+      _collectDataList((lastBody as Map?)?['data'], rawItems);
+    } else {
+      // CherryIN / AIHubMix / AkileAI
+      final mLower = p.model.toLowerCase();
+      final sz = _sizeFor(p.model, p.wh);
+      final isGpt = mLower.contains('gpt-image') || mLower.contains('dall');
+      final isGemini = mLower.contains('gemini');
+
+      if (id == ProviderId.aihubmix && isGemini) {
+        final content = <Map<String, dynamic>>[
+          {'type': 'text', 'text': p.prompt}
+        ];
+        for (final rp in p.refPaths) {
+          content.add({
+            'type': 'image_url',
+            'image_url': {'url': await _readFileDataUrl(rp)}
+          });
+        }
+        final r = await RustHttpClient.request(
+          method: 'POST',
+          url: '$base/chat/completions',
+          headers: _authHeaders(id, cfg.key, jsonBody: true),
+          body: jsonEncode({
+            'model': p.model,
+            'messages': [
+              {'role': 'user', 'content': content}
+            ],
+          }),
+          proxy: proxy,
+          timeoutMs: 300000,
+        );
+        if (!r.ok) throw Exception(_fmtErr(r));
+        lastBody = r.jsonBody;
+        _collectChatImages(lastBody, rawItems);
+      } else if (id == ProviderId.cherryin && isGemini && p.refPaths.isNotEmpty) {
+        final content = <Map<String, dynamic>>[
+          {'type': 'text', 'text': p.prompt}
+        ];
+        for (final rp in p.refPaths) {
+          content.add({
+            'type': 'image_url',
+            'image_url': {'url': await _readFileDataUrl(rp)}
+          });
+        }
+        final r = await RustHttpClient.request(
+          method: 'POST',
+          url: '$base/chat/completions',
+          headers: _authHeaders(id, cfg.key, jsonBody: true),
+          body: jsonEncode({
+            'model': p.model,
+            'messages': [
+              {'role': 'user', 'content': content}
+            ],
+            if (p.effort.isNotEmpty) 'reasoning_effort': p.effort,
+          }),
+          proxy: proxy,
+          timeoutMs: 300000,
+        );
+        if (!r.ok) throw Exception(_fmtErr(r));
+        lastBody = r.jsonBody;
+        _collectChatImages(lastBody, rawItems);
+      } else if (p.refPaths.isNotEmpty && id != ProviderId.aihubmix) {
+        // Multipart /images/edits (CherryIN / AkileAI)
+        final fields = <String, String>{
+          'model': p.model,
+          'prompt': p.prompt,
+          if (sz != null) 'size': sz,
+          if (p.effort.isNotEmpty && isGpt) 'quality': p.effort,
+          if (p.transparent && isGpt) 'background': 'transparent',
+          if (p.n > 1) 'n': p.n.toString(),
+        };
+        final files = <MultipartUploadFile>[];
+        for (var i = 0; i < p.refPaths.length; i++) {
+          final rp = p.refPaths[i];
+          final lower = rp.toLowerCase();
+          final mime = lower.endsWith('.png')
+              ? 'image/png'
+              : (lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg');
+          files.add(MultipartUploadFile(
+            field: 'image',
+            filename: 'ref$i.${mime.split('/').last}',
+            mime: mime,
+            filePath: rp,
+          ));
+        }
+        final r = await RustHttpClient.request(
+          method: 'POST',
+          url: '$base/images/edits',
+          headers: _authHeaders(id, cfg.key),
+          multipartFields: fields,
+          multipartFiles: files,
+          proxy: proxy,
+          timeoutMs: 300000,
+        );
+        if (!r.ok) throw Exception(_fmtErr(r));
+        lastBody = r.jsonBody;
+        _collectDataList((lastBody as Map?)?['data'], rawItems);
+      } else {
+        // 标准 /images/generations
+        final body = <String, dynamic>{
+          'model': p.model,
+          'prompt': p.prompt,
+          if (isGpt || id == ProviderId.aihubmix) 'response_format': 'b64_json',
+          if (p.n > 1) 'n': p.n,
+          if (sz != null && (isGpt || id == ProviderId.aihubmix || RegExp(r'qwen|seedream|wan|image').hasMatch(mLower)))
+            'size': sz,
+          if (p.effort.isNotEmpty && (isGpt || mLower.contains('flare'))) 'quality': p.effort,
+          if (p.transparent && (isGpt || mLower.contains('flare'))) 'background': 'transparent',
+          if (id == ProviderId.aihubmix && p.refPaths.isNotEmpty)
+            'image': await _readFileDataUrl(p.refPaths.first),
+        };
+        var r = await RustHttpClient.request(
+          method: 'POST',
+          url: '$base/images/generations',
+          headers: _authHeaders(id, cfg.key, jsonBody: true),
+          body: jsonEncode(body),
+          proxy: proxy,
+          timeoutMs: 300000,
+        );
+        if (!r.ok && body.containsKey('response_format') && _fmtErr(r).toLowerCase().contains('response_format')) {
+          body.remove('response_format');
+          r = await RustHttpClient.request(
+            method: 'POST',
+            url: '$base/images/generations',
+            headers: _authHeaders(id, cfg.key, jsonBody: true),
+            body: jsonEncode(body),
+            proxy: proxy,
+            timeoutMs: 300000,
+          );
+        }
+        if (!r.ok) throw Exception(_fmtErr(r));
+        lastBody = r.jsonBody;
+        _collectDataList((lastBody as Map?)?['data'], rawItems);
+      }
+    }
+
+    if (rawItems.isEmpty) {
+      throw Exception('响应中未找到图片数据');
+    }
+
+    double? diffCents;
+    if (u0 != null) {
+      final u1 = await _usageTotal(id, cfg, proxy);
+      if (u1 != null && u1 > u0) diffCents = u1 - u0;
+    }
+    final costTxt = _extractCostText(lastBody, diffCents: diffCents);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final out = <MediaResult>[];
+
+    for (var i = 0; i < rawItems.length; i++) {
+      final item = rawItems[i];
+      var mime = item.mime;
+      var ext = mime.contains('webp')
+          ? 'webp'
+          : (mime.contains('jpeg') || mime.contains('jpg') ? 'jpg' : 'png');
+      final path = await AppStorage.allocMediaPath(ext);
+      if (item.b64 != null) {
+        final bytes = base64Decode(item.b64!);
+        await File(path).writeAsBytes(bytes, flush: true);
+      } else if (item.url != null) {
+        final dl = await RustHttpClient.downloadFile(
+          url: item.url!,
+          savePath: path,
+          headers: _authHeaders(id, cfg.key),
+          proxy: proxy,
+        );
+        if (!dl.ok) throw Exception(dl.error ?? '下载生成图失败');
+        if (dl.mime != null && dl.mime!.startsWith('image/')) mime = dl.mime!;
+      }
+      out.add(MediaResult(
+        kind: TaskKind.image,
+        platform: id.label,
+        model: p.model,
+        prompt: p.prompt,
+        filePath: path,
+        mime: mime,
+        costText: costTxt,
+        createdAt: nowMs + i,
+      ));
+    }
+    return out;
+  }
+
+  static void _collectDataList(dynamic data, List<({String? b64, String? url, String mime})> out) {
+    if (data is! List) return;
+    for (final it in data) {
+      if (it is! Map) continue;
+      if (it['b64_json'] != null) {
+        out.add((b64: it['b64_json'].toString(), url: null, mime: 'image/png'));
+      } else if (it['url'] != null) {
+        out.add((b64: null, url: it['url'].toString(), mime: 'image/png'));
+      } else if (it['image'] != null) {
+        out.add((b64: it['image'].toString(), url: null, mime: 'image/png'));
+      }
+    }
+  }
+
+  static void _collectChatImages(dynamic body, List<({String? b64, String? url, String mime})> out) {
+    final msg = (body as Map?)?['choices']?[0]?['message'] as Map? ?? {};
+    final mmc = msg['multi_mod_content'];
+    if (mmc is List) {
+      for (final it in mmc) {
+        if (it is! Map) continue;
+        final inl = it['inline_data'] ?? it['inlineData'];
+        if (inl is Map && inl['data'] != null) {
+          out.add((
+            b64: inl['data'].toString(),
+            url: null,
+            mime: (inl['mime_type'] ?? inl['mimeType'] ?? 'image/png').toString(),
+          ));
+        }
+      }
+    }
+    final imgs = msg['images'];
+    if (imgs is List) {
+      for (final im in imgs) {
+        final u = im is String ? im : (im is Map ? (im['image_url']?['url'] ?? im['url'] ?? '').toString() : '');
+        _pushUrlOrData(u, out);
+      }
+    }
+    final content = msg['content'];
+    final text = content is String
+        ? content
+        : (content is List ? content.whereType<Map>().map((c) => c['text']?.toString() ?? '').join('\n') : '');
+    final re = RegExp(r'!\[[^\]]*\]\((data:image/[^)\s]+|https?://[^)\s]+)\)');
+    for (final m in re.allMatches(text)) {
+      _pushUrlOrData(m.group(1) ?? '', out);
+    }
+    if (out.isEmpty && text.startsWith('data:image')) {
+      _pushUrlOrData(text.trim(), out);
+    }
+  }
+
+  static void _pushUrlOrData(String u, List<({String? b64, String? url, String mime})> out) {
+    if (u.isEmpty) return;
+    if (u.startsWith('data:')) {
+      final m = RegExp(r'^data:(image/[^;]+);base64,(.+)$', dotAll: true).firstMatch(u);
+      if (m != null) {
+        out.add((b64: m.group(2)!, url: null, mime: m.group(1)!));
+      }
+    } else {
+      out.add((b64: null, url: u, mime: 'image/png'));
+    }
+  }
+
+  /* ═══════════ 视频生成（提交 + 轮询 + 落盘） ═══════════ */
+  static Future<VideoJob> submitVideo({
+    required ProviderId id,
+    required ProviderConfig cfg,
+    required ProxySettings proxy,
+    required GenVideoParams p,
+  }) async {
+    final base = _cleanBase(cfg.baseUrl);
+    if (id == ProviderId.gemini) {
+      final mLower = p.model.toLowerCase();
+      if (mLower.startsWith('veo')) {
+        final inst = <String, dynamic>{'prompt': p.prompt};
+        if (p.refPaths.isNotEmpty) {
+          final f = await _readFileB64(p.refPaths.first);
+          inst['image'] = {'mimeType': f.mime, 'bytesBase64Encoded': f.b64};
+          if (p.refPaths.length >= 2) {
+            final f2 = await _readFileB64(p.refPaths[1]);
+            inst['lastFrame'] = {'mimeType': f2.mime, 'bytesBase64Encoded': f2.b64};
+          }
+        }
+        final params = <String, dynamic>{
+          if (p.ratio == '16:9' || p.ratio == '9:16') 'aspectRatio': p.ratio,
+          if (p.res == '720p' || p.res == '1080p') 'resolution': p.res,
+          if (p.dur.isNotEmpty) 'durationSeconds': int.tryParse(p.dur) ?? 8,
+        };
+        final r = await RustHttpClient.request(
+          method: 'POST',
+          url: '$base/models/${p.model}:predictLongRunning',
+          headers: _authHeaders(id, cfg.key, jsonBody: true),
+          body: jsonEncode({
+            'instances': [inst],
+            if (params.isNotEmpty) 'parameters': params,
+          }),
+          proxy: proxy,
+          timeoutMs: 180000,
+        );
+        if (!r.ok || (r.jsonBody as Map?)?['name'] == null) throw Exception(_fmtErr(r));
+        final opName = (r.jsonBody as Map)['name'].toString();
+        return VideoJob(id: opName, pollUrl: '$base/$opName', mode: 'gemini_veo');
+      }
+
+      // Gemini Omni Flash (Interactions API)
+      final input = <Map<String, dynamic>>[];
+      for (final rp in p.refPaths) {
+        final f = await _readFileB64(rp);
+        input.add({'type': 'image', 'data': f.b64, 'mime_type': f.mime});
+      }
+      input.add({'type': 'text', 'text': p.prompt});
+
+      final rf = <String, dynamic>{
+        'type': 'video',
+        'delivery': 'uri',
+        if (p.ratio == '16:9' || p.ratio == '9:16') 'aspect_ratio': p.ratio,
+        if (p.res == '720p' || p.res == '1080p' || p.res == '360p') 'resolution': p.res,
+        if (p.dur.isNotEmpty) 'duration': '${int.tryParse(p.dur) ?? 5}s',
+      };
+      final body = <String, dynamic>{
+        'model': p.model,
+        'input': input,
+        'response_format': rf,
+        'background': true,
+        'store': true,
+        'stream': false,
+        if (p.refPaths.isNotEmpty)
+          'generation_config': {
+            'video_config': {'task': 'image_to_video'}
+          },
+      };
+      final r = await RustHttpClient.request(
+        method: 'POST',
+        url: '$base/interactions',
+        headers: _authHeaders(id, cfg.key, jsonBody: true),
+        body: jsonEncode(body),
+        proxy: proxy,
+        timeoutMs: 180000,
+      );
+      if (!r.ok) throw Exception(_fmtErr(r));
+      final b = r.jsonBody as Map? ?? {};
+      final iid = b['id']?.toString() ?? '';
+      if (iid.isEmpty) throw Exception('Interactions 未返回任务 ID');
+      return VideoJob(
+        id: iid,
+        pollUrl: '$base/interactions/$iid',
+        mode: 'gemini_interactions',
+      );
+    }
+
+    if (id == ProviderId.openrouter) {
+      final refUrls = [for (final rp in p.refPaths) await _readFileDataUrl(rp)];
+      final body = <String, dynamic>{
+        'model': p.model,
+        'prompt': p.prompt,
+      };
+      if (refUrls.length == 1) {
+        body['frame_images'] = [
+          {
+            'type': 'image_url',
+            'image_url': {'url': refUrls[0]},
+            'frame_type': 'first_frame',
+          }
+        ];
+      } else if (refUrls.length == 2 && p.ratio != '9:16') {
+        body['frame_images'] = [
+          {
+            'type': 'image_url',
+            'image_url': {'url': refUrls[0]},
+            'frame_type': 'first_frame',
+          },
+          {
+            'type': 'image_url',
+            'image_url': {'url': refUrls[1]},
+            'frame_type': 'last_frame',
+          },
+        ];
+      } else if (refUrls.isNotEmpty) {
+        body['input_references'] = refUrls.map((u) => {'type': 'image_url', 'image_url': {'url': u}}).toList();
+      }
+      if (p.ratio.isNotEmpty && p.ratio != 'custom') body['aspect_ratio'] = p.ratio;
+      if (p.wh != null && (p.ratio == 'custom' || p.res == 'custom')) {
+        body['size'] = '${p.wh![0]}x${p.wh![1]}';
+      }
+      if (p.dur.isNotEmpty) body['duration'] = int.tryParse(p.dur) ?? 5;
+      if (orVidRes.contains(p.res)) body['resolution'] = p.res;
+
+      final r = await RustHttpClient.request(
+        method: 'POST',
+        url: '$base/videos',
+        headers: _authHeaders(id, cfg.key, jsonBody: true),
+        body: jsonEncode(body),
+        proxy: proxy,
+        timeoutMs: 180000,
+      );
+      if (!r.ok || (r.jsonBody as Map?)?['id'] == null) throw Exception(_fmtErr(r));
+      final b = r.jsonBody as Map;
+      final vid = b['id'].toString();
+      return VideoJob(
+        id: vid,
+        pollUrl: b['polling_url']?.toString() ?? '$base/videos/$vid',
+        mode: 'openrouter',
+      );
+    }
+
+    // AIHubMix Sora 兼容 /videos
+    final body = <String, dynamic>{
+      'model': p.model,
+      'prompt': p.prompt,
+      if (p.refPaths.isNotEmpty) 'input_reference': await _readFileDataUrl(p.refPaths.first),
+      if (p.wh != null) 'size': '${p.wh![0]}x${p.wh![1]}',
+      if (p.dur.isNotEmpty) 'seconds': p.dur,
+    };
+    final r = await RustHttpClient.request(
+      method: 'POST',
+      url: '$base/videos',
+      headers: _authHeaders(id, cfg.key, jsonBody: true),
+      body: jsonEncode(body),
+      proxy: proxy,
+      timeoutMs: 180000,
+    );
+    if (!r.ok || (r.jsonBody as Map?)?['id'] == null) throw Exception(_fmtErr(r));
+    final vid = (r.jsonBody as Map)['id'].toString();
+    return VideoJob(id: vid, pollUrl: '$base/videos/$vid', mode: 'sora');
+  }
+
+  static Future<VideoPollResult> pollVideo({
+    required ProviderId id,
+    required ProviderConfig cfg,
+    required ProxySettings proxy,
+    required VideoJob job,
+  }) async {
+    final r = await RustHttpClient.request(
+      method: 'GET',
+      url: job.pollUrl,
+      headers: _authHeaders(id, cfg.key),
+      proxy: proxy,
+      timeoutMs: 60000,
+    );
+    if (r.status == 0) return const VideoPollResult(status: 'pending');
+    if (!r.ok) return VideoPollResult(status: 'failed', error: _fmtErr(r));
+    final b = r.jsonBody as Map? ?? {};
+
+    if (job.mode == 'gemini_veo') {
+      if (b['done'] != true) return const VideoPollResult(status: 'pending');
+      if (b['error'] != null) {
+        return VideoPollResult(status: 'failed', error: (b['error'] as Map)['message']?.toString() ?? jsonEncode(b['error']));
+      }
+      final uri = b['response']?['generateVideoResponse']?['generatedSamples']?[0]?['video']?['uri']?.toString();
+      if (uri == null || uri.isEmpty) {
+        return const VideoPollResult(status: 'failed', error: 'Veo 返回完成但缺少视频地址');
+      }
+      return VideoPollResult(status: 'completed', url: uri, costText: _extractCostText(b));
+    }
+
+    if (job.mode == 'gemini_interactions') {
+      final st = b['status']?.toString() ?? 'in_progress';
+      if (st == 'failed' || st == 'cancelled') {
+        final errs = b['errors'] as List?;
+        final errMsg = (errs != null && errs.isNotEmpty && errs.first is Map)
+            ? (errs.first as Map)['message']?.toString()
+            : '任务失败';
+        return VideoPollResult(status: 'failed', error: errMsg);
+      }
+      if (st != 'completed') return VideoPollResult(status: st);
+
+      final steps = b['steps'] as List? ?? [];
+      for (final s in steps.reversed) {
+        if (s is! Map || s['type'] != 'model_output') continue;
+        final content = s['content'] as List? ?? [];
+        for (final c in content) {
+          if (c is Map && c['type'] == 'video') {
+            final uri = c['uri']?.toString();
+            final data = c['data']?.toString();
+            if (uri != null && uri.isNotEmpty) {
+              return VideoPollResult(status: 'completed', url: uri, costText: _extractCostText(b));
+            }
+            if (data != null && data.isNotEmpty) {
+              return VideoPollResult(status: 'completed', inlineB64: data, costText: _extractCostText(b));
+            }
+          }
+        }
+      }
+      return const VideoPollResult(status: 'failed', error: 'Interaction 完成但未解析到视频内容');
+    }
+
+    // OpenRouter / Sora
+    final st = b['status']?.toString() ?? 'pending';
+    if (st == 'completed') {
+      final unsigned = b['unsigned_urls'] as List?;
+      final signed = b['signed_urls'] as List?;
+      final url = (unsigned != null && unsigned.isNotEmpty)
+          ? unsigned.first.toString()
+          : ((signed != null && signed.isNotEmpty) ? signed.first.toString() : '${job.pollUrl}/content');
+      return VideoPollResult(status: 'completed', url: url, costText: _extractCostText(b));
+    }
+    if (st == 'failed' || st == 'cancelled') {
+      final err = b['error'];
+      return VideoPollResult(
+        status: st,
+        error: err is Map ? err['message']?.toString() : err?.toString(),
+      );
+    }
+    return VideoPollResult(status: st);
+  }
+
+  static Future<MediaResult> downloadVideoResult({
+    required ProviderId id,
+    required ProviderConfig cfg,
+    required ProxySettings proxy,
+    required GenVideoParams params,
+    required VideoPollResult poll,
+  }) async {
+    final path = await AppStorage.allocMediaPath('mp4');
+    if (poll.inlineB64 != null) {
+      await File(path).writeAsBytes(base64Decode(poll.inlineB64!), flush: true);
+    } else if (poll.url != null) {
+      final dl = await RustHttpClient.downloadFile(
+        url: poll.url!,
+        savePath: path,
+        headers: _authHeaders(id, cfg.key),
+        proxy: proxy,
+        timeoutMs: 300000,
+      );
+      if (!dl.ok) throw Exception(dl.error ?? '视频下载失败');
+    } else {
+      throw Exception('视频地址为空');
+    }
+    return MediaResult(
+      kind: TaskKind.video,
+      platform: id.label,
+      model: params.model,
+      prompt: params.prompt,
+      filePath: path,
+      mime: 'video/mp4',
+      costText: poll.costText,
+      createdAt: DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+}
