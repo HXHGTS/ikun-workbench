@@ -209,7 +209,7 @@ class WallpaperSettings {
     this.mode = 'preset3',
     this.customPath = '',
     this.dim = 0.20,
-    this.blur = 11.0,
+    this.blur = 0.0,
   });
 
   Map<String, dynamic> toJson() => {
@@ -225,7 +225,7 @@ class WallpaperSettings {
       mode: (j['mode'] as String?) ?? 'preset3',
       customPath: (j['customPath'] as String?) ?? '',
       dim: ((j['dim'] as num?)?.toDouble() ?? 0.20).clamp(0.0, 0.80),
-      blur: ((j['blur'] as num?)?.toDouble() ?? 11.0).clamp(0.0, 28.0),
+      blur: ((j['blur'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 28.0),
     );
   }
 }

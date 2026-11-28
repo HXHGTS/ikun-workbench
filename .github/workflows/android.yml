@@ -9,10 +9,49 @@ permissions:
   contents: write
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      app_version: ${{ steps.calc.outputs.app_version }}
+      build_number: ${{ steps.calc.outputs.build_number }}
+      release_tag: ${{ steps.calc.outputs.release_tag }}
+    steps:
+      - name: Compute next version from GitHub Releases
+        id: calc
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          LATEST_TAG=$(
+            gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              | jq -r 'add | [.[] | select(.draft == false) | .tag_name | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))] | sort_by(ltrimstr("v") | split(".") | map(tonumber)) | last // "v2.0.0"'
+          )
+          echo "Latest published release tag: $LATEST_TAG"
+          VER_NO_V="${LATEST_TAG#v}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$VER_NO_V"
+          if (( MAJOR < 2 )); then
+            MAJOR=2
+            MINOR=0
+          fi
+          NEXT_PATCH=$((PATCH + 1))
+          APP_VERSION="${MAJOR}.${MINOR}.${NEXT_PATCH}"
+          BUILD_NUMBER=$((NEXT_PATCH + 10))
+          RELEASE_TAG="v${APP_VERSION}"
+          echo "Resolved next version: ${APP_VERSION}+${BUILD_NUMBER} (${RELEASE_TAG})"
+          {
+            echo "app_version=${APP_VERSION}"
+            echo "build_number=${BUILD_NUMBER}"
+            echo "release_tag=${RELEASE_TAG}"
+          } >> "$GITHUB_OUTPUT"
+
   android:
+    needs: version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Sync version into source files
+        run: python3 scripts/sync_version.py "${{ needs.version.outputs.app_version }}" "${{ needs.version.outputs.build_number }}"
 
       - uses: actions/setup-java@v4
         with:
@@ -59,15 +98,18 @@ jobs:
             build --release
           find ../android/app/src/main/jniLibs -name '*.so'
 
-      - name: Flutter pub get & static analyze
+      - name: Flutter pub get, analyze & test
         run: |
           flutter pub get
           flutter analyze --no-fatal-infos
+          flutter test
 
       - name: Build & sign Android APKs
         env:
           KS_B64: ${{ secrets.KS_BASE64 }}
           KS_PASS: ${{ secrets.KS_PASS }}
+          APP_VERSION: ${{ needs.version.outputs.app_version }}
+          BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
         shell: bash
         run: |
           set -euo pipefail
@@ -75,14 +117,16 @@ jobs:
             echo "$KS_B64" | base64 --decode > "$RUNNER_TEMP/ikun-release.keystore"
             export KS_PATH="$RUNNER_TEMP/ikun-release.keystore"
             export KS_ALIAS="ikun"
+          elif [[ "${GITHUB_REF:-}" == "refs/heads/main" ]]; then
+            echo "ERROR: KS_BASE64 secret is missing on main release build"
+            exit 1
           fi
 
-          VER_NUM=$((GITHUB_RUN_NUMBER + 10))
-          flutter build apk --release --build-name="2.0.$GITHUB_RUN_NUMBER" --build-number="$VER_NUM"
+          flutter build apk --release --build-name="$APP_VERSION" --build-number="$BUILD_NUMBER"
           mkdir -p pub
           cp build/app/outputs/flutter-apk/app-release.apk pub/ikun-android-universal.apk
 
-          flutter build apk --release --split-per-abi --build-name="2.0.$GITHUB_RUN_NUMBER" --build-number="$VER_NUM"
+          flutter build apk --release --split-per-abi --build-name="$APP_VERSION" --build-number="$BUILD_NUMBER"
           for abi in arm64-v8a armeabi-v7a x86_64; do
             src="build/app/outputs/flutter-apk/app-${abi}-release.apk"
             if [[ -f "$src" ]]; then
@@ -92,7 +136,7 @@ jobs:
 
           BTDIR="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           for f in pub/*.apk; do
-            "$BTDIR/apksigner" verify "$f"
+            "$BTDIR/apksigner" verify --print-certs "$f" | grep -E "Signer #1 certificate (DN|SHA-256 digest)"
             echo "Verified APK: $f"
           done
           ls -lah pub
@@ -103,9 +147,13 @@ jobs:
           path: pub/*.apk
 
   windows:
+    needs: version
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Sync version into source files
+        run: python scripts/sync_version.py "${{ needs.version.outputs.app_version }}" "${{ needs.version.outputs.build_number }}"
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -131,9 +179,12 @@ jobs:
         run: python scripts/patch_flutter_projects.py windows
 
       - name: Build Windows Release
+        env:
+          APP_VERSION: ${{ needs.version.outputs.app_version }}
+          BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
         run: |
           flutter pub get
-          flutter build windows --release --build-name="2.0.$env:GITHUB_RUN_NUMBER" --build-number="$($env:GITHUB_RUN_NUMBER)"
+          flutter build windows --release --build-name="$env:APP_VERSION" --build-number="$env:BUILD_NUMBER"
 
       - name: Package Windows bundle
         shell: pwsh
@@ -154,7 +205,7 @@ jobs:
           path: pub-win/*.zip
 
   release:
-    needs: [android, windows]
+    needs: [version, android, windows]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
@@ -165,11 +216,11 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.release_tag }}
         run: |
           mkdir -p pub
           find rel -type f \( -name '*.apk' -o -name '*.zip' \) -exec mv {} pub/ \;
           ls -lah pub
-          TAG="v2.0.${GITHUB_RUN_NUMBER}"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" pub/* --clobber --repo "$GITHUB_REPOSITORY"
           else
@@ -177,3 +228,22 @@ jobs:
               --title "ikun新媒体制作中心 $TAG (Flutter + Rust)" \
               --notes "Flutter 全原生 UI（零 WebView / 零 CORS）+ Rust reqwest 原生网络与 SOCKS5/HTTP 代理核心"
           fi
+
+  cleanup:
+    needs: release
+    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Delete build artifacts for this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          ids=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/artifacts" --jq '.artifacts[].id')
+          for id in $ids; do
+            gh api -X DELETE "repos/$GH_REPO/actions/artifacts/$id"
+          done

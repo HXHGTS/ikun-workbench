@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import '../core/app_version.dart';
 import '../core/models.dart';
 import '../core/rust_bridge.dart';
 import '../core/storage.dart';
@@ -190,6 +191,19 @@ class _SettingsDialogState extends State<SettingsDialog> {
                   const Text(
                     '⚙️ 设置与网络代理',
                     style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+                    ),
+                    child: const Text(
+                      'v$kAppVersion',
+                      style: TextStyle(color: Colors.white70, fontSize: 11.5),
+                    ),
                   ),
                   const Spacer(),
                   GlassButton(

@@ -523,66 +523,71 @@ class _WorkbenchPageState extends State<WorkbenchPage> {
                       // 顶栏
                       Padding(
                         padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
-                        child: GlassPanel(
-                          blur: blur,
-                          borderRadius: BorderRadius.circular(18),
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                          child: Row(
-                            children: [
-                              const Expanded(
-                                child: Wrap(
-                                  crossAxisAlignment: WrapCrossAlignment.end,
-                                  spacing: 10,
-                                  children: [
-                                    Text(
-                                      '🎬 ikun新媒体制作中心',
-                                      style: TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.w700,
-                                        shadows: [Shadow(color: Color(0x880A0C24), blurRadius: 8)],
-                                      ),
-                                    ),
-                                    Text(
-                                      '原生工作台 · 0 CORS · Rust 核心',
-                                      style: TextStyle(color: Colors.white60, fontSize: 11.5),
-                                    ),
-                                  ],
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            GlassPanel(
+                              blur: blur,
+                              borderRadius: BorderRadius.circular(18),
+                              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                              child: const Align(
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  '🎬 ikun新媒体制作中心',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w700,
+                                    shadows: [Shadow(color: Color(0x880A0C24), blurRadius: 8)],
+                                  ),
                                 ),
                               ),
-                              GlassButton(
-                                onTap: () => _scaffoldKey.currentState?.openEndDrawer(),
-                                child: const Text('🕘 历史'),
-                              ),
-                              const SizedBox(width: 8),
-                              GlassButton(
-                                onTap: () {
-                                  showDialog(
-                                    context: context,
-                                    builder: (_) => SettingsDialog(
-                                      state: state,
-                                      onToast: _toast,
-                                      onStateChanged: () {
-                                        _syncCtrlsFromState();
-                                        setState(() {});
-                                      },
-                                      onWipeAll: () async {
-                                        await AppStorage.wipeAll();
-                                        setState(() {
-                                          state = WorkbenchState();
-                                          _results.clear();
-                                          _refPaths.clear();
-                                          _syncCtrlsFromState();
-                                        });
-                                        _toast('全部本地数据已清空');
-                                      },
-                                    ),
-                                  );
-                                },
-                                child: const Text('⚙️ 设置'),
-                              ),
-                            ],
-                          ),
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: GlassButton(
+                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                                    onTap: () => _scaffoldKey.currentState?.openEndDrawer(),
+                                    child: const Center(child: Text('🕘 历史')),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: GlassButton(
+                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                                    onTap: () {
+                                      showDialog(
+                                        context: context,
+                                        builder: (_) => SettingsDialog(
+                                          state: state,
+                                          onToast: _toast,
+                                          onStateChanged: () {
+                                            _syncCtrlsFromState();
+                                            setState(() {});
+                                          },
+                                          onWipeAll: () async {
+                                            await AppStorage.wipeAll();
+                                            setState(() {
+                                              state = WorkbenchState();
+                                              _results.clear();
+                                              _refPaths.clear();
+                                              _syncCtrlsFromState();
+                                            });
+                                            _toast('全部本地数据已清空');
+                                          },
+                                        ),
+                                      );
+                                    },
+                                    child: const Center(child: Text('⚙️ 设置')),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ),
                       ),
                       // 主体区

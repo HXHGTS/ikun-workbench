@@ -155,6 +155,8 @@ def patch_windows():
     rc_file = win_dir / "runner" / "Runner.rc"
     if rc_file.exists():
         s = rc_file.read_text(encoding="utf-8", errors="ignore")
+        if "code_page(65001)" not in s:
+            s = "#pragma code_page(65001)\n" + s
         s = s.replace('"ikun_workbench"', '"ikun新媒体制作中心"')
         rc_file.write_text(s, encoding="utf-8")
 
