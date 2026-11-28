@@ -20,7 +20,10 @@ def patch_android():
     if not android_dir.exists():
         raise RuntimeError("android/ directory not found; run flutter create first")
 
-    # 1. 复制 Kotlin 原生代码
+    # 1. 复制 Kotlin 原生代码并清理 flutter create 生成的默认包目录
+    stale_kt_dir = android_dir / "app" / "src" / "main" / "kotlin" / "ai" / "ikunattacker" / "ikun_workbench"
+    if stale_kt_dir.exists():
+        shutil.rmtree(stale_kt_dir)
     kt_dir = android_dir / "app" / "src" / "main" / "kotlin" / "ai" / "ikunattacker" / "ikunwb"
     kt_dir.mkdir(parents=True, exist_ok=True)
     for name in ("MainActivity.kt", "KomiMedia.kt", "KomiService.kt"):
@@ -65,6 +68,7 @@ def patch_android():
     groovy_path = android_dir / "app" / "build.gradle"
     if kts_path.exists():
         src = kts_path.read_text(encoding="utf-8")
+        src = re.sub(r'namespace\s*=\s*"[^"]+"', 'namespace = "ai.ikunattacker.ikunwb"', src)
         src = re.sub(r'applicationId\s*=\s*"[^"]+"', 'applicationId = "ai.ikunattacker.ikunwb"', src)
         src = re.sub(r'minSdk\s*=\s*flutter\.minSdkVersion', 'minSdk = 24', src)
         src = re.sub(r'minSdk\s*=\s*\d+', 'minSdk = 24', src)
