@@ -72,7 +72,9 @@ def patch_android():
         src = re.sub(r'applicationId\s*=\s*"[^"]+"', 'applicationId = "ai.ikunattacker.ikunwb"', src)
         src = re.sub(r'minSdk\s*=\s*flutter\.minSdkVersion', 'minSdk = 24', src)
         src = re.sub(r'minSdk\s*=\s*\d+', 'minSdk = 24', src)
-        if "signingConfigs" not in src:
+        # 注意：模板本身就含 "signingConfigs.getByName(\"debug\")"，
+        # 不能用 "signingConfigs" 判断，否则 release 签名块永远不会被插入。
+        if 'create("release")' not in src:
             signing_block = """    signingConfigs {
         create("release") {
             val ksPath = System.getenv("KS_PATH") ?: ""
@@ -86,12 +88,16 @@ def patch_android():
     }
 
 """
-            src = src.replace("    buildTypes {", signing_block + "    buildTypes {", 1)
-        src = src.replace(
-            'signingConfig = signingConfigs.getByName("debug")',
-            'val ksPath = System.getenv("KS_PATH") ?: ""\n'
-            '            signingConfig = if (ksPath.isNotEmpty() && file(ksPath).exists()) signingConfigs.getByName("release") else signingConfigs.getByName("debug")',
-        )
+            if "    buildTypes {" in src:
+                src = src.replace("    buildTypes {", signing_block + "    buildTypes {", 1)
+            else:
+                raise RuntimeError("buildTypes block not found in app/build.gradle.kts")
+        if 'signingConfigs.getByName("debug")' in src:
+            src = src.replace(
+                'signingConfig = signingConfigs.getByName("debug")',
+                'val ksPath = System.getenv("KS_PATH") ?: ""\n'
+                '            signingConfig = if (ksPath.isNotEmpty() && file(ksPath).exists()) signingConfigs.getByName("release") else signingConfigs.getByName("debug")',
+            )
         if "isMinifyEnabled" not in src:
             src = src.replace(
                 "        release {",
