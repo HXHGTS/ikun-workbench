@@ -701,6 +701,13 @@ class ProviderService {
     required ProxySettings proxy,
     required GenImageParams p,
   }) async {
+    // Never spend money on a request that silently drops selected references.
+    if (p.refPaths.isNotEmpty && id == ProviderId.gemini && p.model.toLowerCase().startsWith('imagen')) {
+      throw Exception('Imagen 文生图接口不支持当前参考图输入，请改用 Gemini 图像模型或移除参考图');
+    }
+    if (p.refPaths.length > 1 && id == ProviderId.aihubmix && !p.model.toLowerCase().contains('gemini')) {
+      throw Exception('AIHubMix 当前模型接口仅支持一张参考图，请只保留一张或更换模型');
+    }
     final base = _cleanBase(cfg.baseUrl);
     final rawItems = <({String? b64, String? url, String mime})>[];
     dynamic lastBody;
@@ -819,6 +826,9 @@ class ProviderService {
         timeoutMs: 300000,
       );
       if (r.status == 404 || r.status == 405) {
+        if (refUrls.isNotEmpty) {
+          throw Exception('OpenRouter /images 接口不可用，无法安全降级并保证参考图被接收：${_fmtErr(r)}');
+        }
         body.remove('aspect_ratio');
         body.remove('background');
         body.remove('quality');
