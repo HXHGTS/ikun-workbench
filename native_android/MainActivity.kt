@@ -2,8 +2,12 @@ package ai.ikunattacker.ikunwb
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
 import android.os.Build
 import android.os.Bundle
 import androidx.core.app.ActivityCompat
@@ -77,9 +81,82 @@ class MainActivity : FlutterActivity() {
                         KomiService.notifyResult(applicationContext, ok, text)
                         result.success(null)
                     }
+                    "hasNotifPermission" -> {
+                        result.success(notifGranted())
+                    }
+                    "requestNotifPermission" -> {
+                        if (Build.VERSION.SDK_INT < 33 || notifGranted()) {
+                            result.success(true)
+                        } else {
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                701
+                            )
+                            result.success(false)
+                        }
+                    }
+                    "isBatteryExempt" -> {
+                        result.success(isExempt())
+                    }
+                    "requestBatteryExemption" -> {
+                        try {
+                            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                            if (pm.isIgnoringBatteryOptimizations(packageName)) {
+                                result.success(true)
+                            } else {
+                                val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                                i.data = Uri.parse("package:$packageName")
+                                startActivity(i)
+                                result.success(false)
+                            }
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    "scheduleBatchAlarm" -> {
+                        try {
+                            val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any?>()
+                            val payload = org.json.JSONObject()
+                            payload.put("jobName", args["jobName"]?.toString() ?: "")
+                            payload.put("apiKey", args["apiKey"]?.toString() ?: "")
+                            payload.put("baseUrl", args["baseUrl"]?.toString() ?: "")
+                            payload.put("model", args["model"]?.toString() ?: "")
+                            payload.put("prompt", args["prompt"]?.toString() ?: "")
+                            payload.put("platform", args["platform"]?.toString() ?: "Gemini 官方")
+                            payload.put("count", (args["count"] as? Number)?.toInt() ?: 1)
+                            val dueAt = (args["dueAt"] as? Number)?.toLong() ?: 0L
+                            payload.put("dueAt", dueAt)
+                            result.success(KomiBatchAlarm.schedule(applicationContext, payload, dueAt))
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    "cancelBatchAlarm" -> {
+                        val jobName = call.argument<String>("jobName") ?: ""
+                        if (jobName.isNotEmpty()) KomiBatchAlarm.cancel(applicationContext, jobName)
+                        result.success(null)
+                    }
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    private fun notifGranted(): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return true
+        return ActivityCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun isExempt(): Boolean {
+        return try {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            pm.isIgnoringBatteryOptimizations(packageName)
+        } catch (_: Exception) {
+            true
+        }
     }
 
     private fun readSystemProxy(): Map<String, Any?> {

@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import '../core/models.dart';
 import '../core/rust_bridge.dart';
 import '../core/storage.dart';
+import '../services/batch.dart';
 import '../services/providers.dart';
 import 'glass_widgets.dart';
 import 'history_drawer.dart';
@@ -21,7 +22,7 @@ class WorkbenchPage extends StatefulWidget {
   State<WorkbenchPage> createState() => _WorkbenchPageState();
 }
 
-class _WorkbenchPageState extends State<WorkbenchPage> {
+class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserver {
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   late WorkbenchState state;
 
@@ -50,6 +51,8 @@ class _WorkbenchPageState extends State<WorkbenchPage> {
   final List<String> _refPaths = [];
   final List<MediaResult> _results = [];
   String? _prevPromptForUndo;
+  List<BatchJob> _pendingJobs = [];
+  bool _batchJobBusy = false;
 
   @override
   void initState() {
@@ -57,10 +60,74 @@ class _WorkbenchPageState extends State<WorkbenchPage> {
     state = widget.initialState;
     _syncCtrlsFromState();
     _refreshBalance(force: false);
+    _refreshPendingJobs();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _collectDueJobs());
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  Future<void> _refreshPendingJobs() async {
+    final jobs = await AppStorage.pendingBatchJobs();
+    if (mounted) setState(() => _pendingJobs = jobs);
+  }
+
+  /// 回到前台或启动时：收原生后台下好的图 + 收取已到期的任务（不轮询）。
+  Future<void> _collectDueJobs() async {
+    try {
+      final n = await BatchCollector.collectAll(cfgOf: () => state.curCfg);
+      await _refreshPendingJobs();
+      if (n > 0 && mounted) {
+        _toast('📥 已收回 $n 张 Batch 图片');
+        final hist = await AppStorage.listHistory();
+        if (mounted && hist.isNotEmpty) {
+          setState(() => _results.clear());
+        }
+      }
+    } catch (_) {}
+  }
+
+  /// Batch 首次使用前的权限弹窗：通知 + 电池白名单（否则 24h 定时会被 Doze 压住）。
+  Future<void> _ensureBatchPermissions() async {
+    final okNotif = await NativeBridge.hasNotifPermission();
+    final exempt = await NativeBridge.isBatteryExempt();
+    if (okNotif && exempt) return;
+    if (!mounted) return;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF22264F),
+        title: const Text('Batch 需要后台权限', style: TextStyle(color: Colors.white)),
+        content: const Text(
+          'Batch 异步任务会在 24 小时后自动取图，需要：\n\n'
+          '1. 通知权限 —— 结果出来时提醒你\n'
+          '2. 忽略电池优化 —— 否则系统休眠会推迟定时任务\n\n'
+          '没有这些权限也能用，只是可能收不到提醒、或被延后。',
+          style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('暂不'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('去授权'),
+          ),
+        ],
+      ),
+    );
+    if (go != true) return;
+    if (!okNotif) await NativeBridge.requestNotifPermission();
+    if (!exempt) await NativeBridge.requestBatteryExemption();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState st) {
+    if (st == AppLifecycleState.resumed) _collectDueJobs();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _keyCtrl.dispose();
     _baseCtrl.dispose();
     _imgModelCtrl.dispose();
@@ -308,6 +375,9 @@ class _WorkbenchPageState extends State<WorkbenchPage> {
 
     try {
       if (state.task == TaskKind.image) {
+        if (state.platform == ProviderId.gemini && state.geminiMode == GeminiApiMode.batch) {
+          await _ensureBatchPermissions();
+        }
         await NativeBridge.notifyShow(
           enabled: state.notifEnabled,
           priority: state.notifPriority,
@@ -430,6 +500,26 @@ class _WorkbenchPageState extends State<WorkbenchPage> {
         }
         throw Exception('等待超时（15 分钟）');
       }
+    } on BatchQueuedException catch (q) {
+      if (!mounted) return;
+      final job = await BatchCollector.enqueue(
+        queued: q,
+        platform: state.platform,
+        cfg: state.curCfg,
+        prompt: prompt,
+      );
+      await _refreshPendingJobs();
+      if (!mounted) return;
+      setState(() {
+        _statusErr = false;
+        _statusText = '⏳ 已排队 · ${q.count} 张 · 24h 后自动收回';
+      });
+      _toast('已提交 Batch 任务，24 小时后自动取图（省 50%）');
+      await NativeBridge.notifyResult(
+        ok: true,
+        text: 'Batch 任务已排队：${q.count} 张 · 24 小时后自动收回',
+      );
+      debugPrint('batch job queued: ${job.jobName}');
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -446,6 +536,26 @@ class _WorkbenchPageState extends State<WorkbenchPage> {
           _vidProgress = null;
         });
       }
+    }
+  }
+
+  String _dueLabel(int dueAt) {
+    final d = DateTime.fromMillisecondsSinceEpoch(dueAt).difference(DateTime.now());
+    if (d.isNegative) return '已到时间';
+    if (d.inMinutes < 60) return '${d.inMinutes} 分钟后';
+    return '${(d.inMinutes / 60).round()} 小时后';
+  }
+
+  Future<void> _collectOneJob(BatchJob job) async {
+    setState(() => _batchJobBusy = true);
+    try {
+      final n = await BatchCollector.collectOneNow(job, state.curCfg.key);
+      await _refreshPendingJobs();
+      if (!mounted) return;
+      _toast(n > 0 ? '📥 收回 $n 张图' : '任务还在跑，已顺延 6 小时', isErr: n == 0);
+      if (n > 0) _refreshBalance(force: true);
+    } finally {
+      if (mounted) setState(() => _batchJobBusy = false);
     }
   }
 
@@ -1221,6 +1331,40 @@ class _WorkbenchPageState extends State<WorkbenchPage> {
                   color: const Color(0xFF8A93FF),
                 ),
               ),
+            ],
+            if (_pendingJobs.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              for (final j in _pendingJobs)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '⏳ ${j.count} 张 · ${j.model} · ${_dueLabel(j.dueAt)}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.62),
+                            fontSize: 11,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          minimumSize: const Size(0, 26),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        onPressed: _batchJobBusy ? null : () => _collectOneJob(j),
+                        child: Text(
+                          _batchJobBusy ? '收取中…' : '现在收',
+                          style: const TextStyle(fontSize: 11, color: Color(0xFF9FA8FF)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
             ],
           ],
         ],

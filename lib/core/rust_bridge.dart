@@ -227,6 +227,79 @@ class NativeBridge {
     return dstPath;
   }
 
+  /// 通知权限（Android 13+ 运行时权限）。返回是否已授予。
+  static Future<bool> hasNotifPermission() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      final ok = await _ch.invokeMethod<bool>('hasNotifPermission');
+      return ok ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  static Future<bool> requestNotifPermission() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      final ok = await _ch.invokeMethod<bool>('requestNotifPermission');
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 忽略电池优化（否则 Doze 会推迟 24h 定时任务）。
+  static Future<bool> requestBatteryExemption() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      final ok = await _ch.invokeMethod<bool>('requestBatteryExemption');
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> isBatteryExempt() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      final ok = await _ch.invokeMethod<bool>('isBatteryExempt');
+      return ok ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /// 排一个到点唤醒的原生定时任务（只负责取图，不轮询）。
+  static Future<bool> scheduleBatchAlarm(
+    BatchJob job, {
+    required String apiKey,
+    required String baseUrl,
+  }) async {
+    if (!Platform.isAndroid) return false;
+    try {
+      final ok = await _ch.invokeMethod<bool>('scheduleBatchAlarm', {
+        'jobName': job.jobName,
+        'apiKey': apiKey,
+        'baseUrl': baseUrl,
+        'model': job.model,
+        'prompt': job.prompt,
+        'platform': job.platform,
+        'count': job.count,
+        'dueAt': job.dueAt,
+      });
+      return ok ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> cancelBatchAlarm(String jobName) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _ch.invokeMethod('cancelBatchAlarm', {'jobName': jobName});
+    } catch (_) {}
+  }
+
   static Future<void> notifyShow({
     required bool enabled,
     required String priority,

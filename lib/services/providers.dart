@@ -795,7 +795,7 @@ class ProviderService {
           }
         }
       } else if (p.apiMode == GeminiApiMode.batch) {
-        // Batch API（异步，5 折）：提交 → 轮询 → 取图
+        // Batch API：只提交、不轮询。任务落库后由 24h 定时任务取回。
         final parts = <Map<String, dynamic>>[];
         for (final rp in p.refPaths) {
           final f = await _readFileB64(rp);
@@ -846,35 +846,8 @@ class ProviderService {
         if (!r.ok) throw Exception(_fmtErr(r));
         final opName = ((r.jsonBody as Map?)?['name'] ?? '').toString();
         if (opName.isEmpty) throw Exception('Batch 提交未返回任务名：${_fmtErr(r)}');
-
-        const done = {'JOB_STATE_SUCCEEDED', 'JOB_STATE_FAILED', 'JOB_STATE_CANCELLED', 'JOB_STATE_EXPIRED'};
-        String stateName = 'JOB_STATE_PENDING';
-        Map? batchObj;
-        for (var waited = 0; waited < 900; waited += 15) {
-          await Future<void>.delayed(const Duration(seconds: 15));
-          final pr = await RustHttpClient.request(
-            method: 'GET',
-            url: '$base/$opName',
-            headers: _authHeaders(id, cfg.key),
-            proxy: proxy,
-            timeoutMs: 60000,
-          );
-          if (!pr.ok) continue;
-          batchObj = pr.jsonBody as Map?;
-          stateName = (batchObj?['state'] ?? batchObj?['metadata']?['state'] ?? '').toString();
-          if (done.contains(stateName)) break;
-        }
-
-        if (stateName == 'JOB_STATE_SUCCEEDED') {
-          final dest = batchObj?['dest'] ?? batchObj?['response']?['dest'];
-          final list = (dest?['inlinedResponses'] ?? dest?['inlined_responses']) as List? ?? [];
-          for (final item in list) {
-            if (item is Map) _collectAnyImages(item['response'] ?? item, rawItems);
-          }
-          if (rawItems.isEmpty) throw Exception('Batch 完成但没有返回图片，请检查提示词或安全策略');
-        } else {
-          throw Exception('Batch 任务未在等待窗口内完成（状态 $stateName）\n任务名：$opName\n可稍后用该名称取回结果');
-        }
+        // 不做任何轮询，直接交回上层落库排期
+        throw BatchQueuedException(jobName: opName, count: rounds, model: p.model);
       } else {
         // Gemini 原生图像模型 (:generateContent)
         final parts = <Map<String, dynamic>>[];
@@ -1154,6 +1127,74 @@ class ProviderService {
       ));
     }
     return out;
+  }
+
+  /// 单次查询 Batch 任务并把图片落盘（不轮询，调用一次即返回）。
+  /// 返回 null 表示任务尚未完成；抛异常表示任务失败。
+  static Future<({List<MediaResult> results, String state})?> fetchBatchResultOnce({
+    required ProviderConfig cfg,
+    required ProxySettings proxy,
+    required BatchJob job,
+  }) async {
+    final base = _cleanBase(cfg.baseUrl);
+    final r = await RustHttpClient.request(
+      method: 'GET',
+      url: '$base/${job.jobName}',
+      headers: _authHeaders(ProviderId.gemini, cfg.key),
+      proxy: proxy,
+      timeoutMs: 60000,
+    );
+    if (!r.ok) throw Exception(_fmtErr(r));
+
+    final body = r.jsonBody as Map?;
+    final state = (body?['state'] ?? body?['metadata']?['state'] ?? '').toString();
+    if (state == 'JOB_STATE_FAILED' || state == 'JOB_STATE_CANCELLED' || state == 'JOB_STATE_EXPIRED') {
+      final msg = (body?['error']?['message'] ?? state).toString();
+      throw Exception('Batch 任务结束于 $state：$msg');
+    }
+    if (state != 'JOB_STATE_SUCCEEDED') return null;
+
+    final rawItems = <({String? b64, String? url, String mime})>[];
+    final dest = body?['dest'] ?? body?['response']?['dest'];
+    final list = (dest?['inlinedResponses'] ?? dest?['inlined_responses']) as List? ?? [];
+    for (final item in list) {
+      if (item is Map) _collectAnyImages(item['response'] ?? item, rawItems);
+    }
+    if (rawItems.isEmpty) return (results: <MediaResult>[], state: state);
+
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final out = <MediaResult>[];
+    for (var i = 0; i < rawItems.length; i++) {
+      final item = rawItems[i];
+      var mime = item.mime;
+      final ext = mime.contains('webp')
+          ? 'webp'
+          : (mime.contains('jpeg') || mime.contains('jpg') ? 'jpg' : 'png');
+      final path = await AppStorage.allocMediaPath(ext);
+      if (item.b64 != null) {
+        await File(path).writeAsBytes(base64Decode(item.b64!), flush: true);
+      } else if (item.url != null) {
+        final dl = await RustHttpClient.downloadFile(
+          url: item.url!,
+          savePath: path,
+          headers: _authHeaders(ProviderId.gemini, cfg.key),
+          proxy: proxy,
+        );
+        if (!dl.ok) throw Exception(dl.error ?? '下载 Batch 图片失败');
+        if (dl.mime != null && dl.mime!.startsWith('image/')) mime = dl.mime!;
+      }
+      out.add(MediaResult(
+        kind: TaskKind.image,
+        platform: job.platform,
+        model: job.model,
+        prompt: job.prompt,
+        filePath: path,
+        mime: mime,
+        costText: 'Batch 5 折',
+        createdAt: nowMs + i,
+      ));
+    }
+    return (results: out, state: state);
   }
 
   /// 递归从任意 JSON 结构里捞出图片（兼容 inlineData / inline_data / image 三种写法）

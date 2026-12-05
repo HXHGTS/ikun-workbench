@@ -27,7 +27,7 @@ class AppStorage {
     final dbPath = p.join(appDir.path, 'komi_history.db');
     _db = await openDatabase(
       dbPath,
-      version: 1,
+      version: 2,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE history (
@@ -43,6 +43,10 @@ class AppStorage {
           )
         ''');
         await db.execute('CREATE INDEX idx_hist_created ON history(created_at DESC)');
+        await _createBatchTable(db);
+      },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) await _createBatchTable(db);
       },
     );
   }
@@ -125,6 +129,49 @@ class AppStorage {
       costText: rec.costText,
       createdAt: rec.createdAt,
     );
+  }
+
+  static Future<void> _createBatchTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS batch_jobs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        job_name TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        model TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        count INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        due_at INTEGER NOT NULL,
+        state TEXT NOT NULL,
+        error TEXT NOT NULL
+      )
+    ''');
+    await db.execute('CREATE INDEX IF NOT EXISTS idx_batch_due ON batch_jobs(state, due_at)');
+  }
+
+  static Future<int> addBatchJob(BatchJob job) async {
+    final id = await _db!.insert('batch_jobs', job.toDbMap());
+    return id;
+  }
+
+  /// 待处理任务，按到期时间升序。
+  static Future<List<BatchJob>> pendingBatchJobs() async {
+    final rows = await _db!.query(
+      'batch_jobs',
+      where: 'state = ?',
+      whereArgs: ['pending'],
+      orderBy: 'due_at ASC',
+    );
+    return rows.map(BatchJob.fromDbMap).toList();
+  }
+
+  static Future<void> updateBatchJob(BatchJob job) async {
+    if (job.id == null) return;
+    await _db!.update('batch_jobs', job.toDbMap(), where: 'id = ?', whereArgs: [job.id]);
+  }
+
+  static Future<void> deleteBatchJob(int id) async {
+    await _db!.delete('batch_jobs', where: 'id = ?', whereArgs: [id]);
   }
 
   static Future<List<HistoryRecord>> listHistory() async {

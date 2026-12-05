@@ -440,6 +440,75 @@ class WorkbenchState {
   }
 }
 
+/// Batch 任务：只记录、不轮询，到期由定时任务取回。
+class BatchJob {
+  final int? id;
+  final String jobName;
+  final String platform;
+  final String model;
+  final String prompt;
+  final int count;
+  final int createdAt;
+  int dueAt;
+  String state; // pending | done | failed
+  String error;
+
+  BatchJob({
+    this.id,
+    required this.jobName,
+    required this.platform,
+    required this.model,
+    required this.prompt,
+    required this.count,
+    required this.createdAt,
+    required this.dueAt,
+    this.state = 'pending',
+    this.error = '',
+  });
+
+  Map<String, Object?> toDbMap() => {
+        if (id != null) 'id': id,
+        'job_name': jobName,
+        'platform': platform,
+        'model': model,
+        'prompt': prompt,
+        'count': count,
+        'created_at': createdAt,
+        'due_at': dueAt,
+        'state': state,
+        'error': error,
+      };
+
+  static BatchJob fromDbMap(Map<String, Object?> m) => BatchJob(
+        id: m['id'] as int?,
+        jobName: m['job_name'] as String? ?? '',
+        platform: m['platform'] as String? ?? '',
+        model: m['model'] as String? ?? '',
+        prompt: m['prompt'] as String? ?? '',
+        count: (m['count'] as int?) ?? 1,
+        createdAt: (m['created_at'] as int?) ?? 0,
+        dueAt: (m['due_at'] as int?) ?? 0,
+        state: m['state'] as String? ?? 'pending',
+        error: m['error'] as String? ?? '',
+      );
+}
+
+/// Batch 提交成功后抛出，交给界面落库 + 排定时任务；不当作失败处理。
+class BatchQueuedException implements Exception {
+  final String jobName;
+  final int count;
+  final String model;
+
+  BatchQueuedException({
+    required this.jobName,
+    required this.count,
+    required this.model,
+  });
+
+  @override
+  String toString() => '已提交 Batch 任务 $jobName（$count 张），24 小时后自动取回';
+}
+
 class MediaResult {
   final TaskKind kind;
   final String platform;

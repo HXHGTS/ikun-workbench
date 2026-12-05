@@ -26,7 +26,7 @@ def patch_android():
         shutil.rmtree(stale_kt_dir)
     kt_dir = android_dir / "app" / "src" / "main" / "kotlin" / "ai" / "ikunattacker" / "ikunwb"
     kt_dir.mkdir(parents=True, exist_ok=True)
-    for name in ("MainActivity.kt", "KomiMedia.kt", "KomiService.kt"):
+    for name in ("MainActivity.kt", "KomiMedia.kt", "KomiService.kt", "KomiBatch.kt"):
         shutil.copy2(ROOT / "native_android" / name, kt_dir / name)
     print("Kotlin native bridge copied [OK]")
 
@@ -41,6 +41,9 @@ def patch_android():
         '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
         '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />',
         '<uses-permission android:name="android.permission.WAKE_LOCK" />',
+        '<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />',
+        '<uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />',
+        '<uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />',
         '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />',
     ]
     missing_perms = "\n    ".join(p for p in perms if p not in mf)
@@ -56,6 +59,20 @@ def patch_android():
         '            android:name=".KomiService"\n'
         '            android:exported="false"\n'
         '            android:foregroundServiceType="dataSync" />\n'
+        '        <service\n'
+        '            android:name=".KomiBatchService"\n'
+        '            android:exported="false"\n'
+        '            android:foregroundServiceType="dataSync" />\n'
+        '        <receiver\n'
+        '            android:name=".BatchAlarmReceiver"\n'
+        '            android:exported="false" />\n'
+        '        <receiver\n'
+        '            android:name=".BootReceiver"\n'
+        '            android:exported="true">\n'
+        '            <intent-filter>\n'
+        '                <action android:name="android.intent.action.BOOT_COMPLETED" />\n'
+        '            </intent-filter>\n'
+        '        </receiver>\n'
     )
     if "KomiService" not in mf:
         mf = mf.replace("</application>", f"{service_decl}    </application>", 1)
