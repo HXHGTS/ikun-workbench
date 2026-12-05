@@ -136,7 +136,11 @@ jobs:
 
           BTDIR="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           for f in pub/*.apk; do
-            "$BTDIR/apksigner" verify --print-certs "$f"
+            "$BTDIR/apksigner" verify --verbose --print-certs "$f"
+            if ! "$BTDIR/apksigner" verify --verbose "$f" | grep -q 'Verified using v3 scheme (APK Signature Scheme v3): true'; then
+              echo "ERROR: $f is missing the v3 signature block"
+              exit 1
+            fi
             echo "Verified APK: $f"
           done
           ls -lah pub

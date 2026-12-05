@@ -77,6 +77,10 @@ def patch_android():
         if 'create("release")' not in src:
             signing_block = """    signingConfigs {
         create("release") {
+            // 显式声明 v2 + v3 双签名块：v3 覆盖 API 28+，v2 覆盖 24-27。
+            // 来源：Android 17 设备安装 2.0.45 报“缺乏开发者证书”，先排除签名方案单薄这一项。
+            enableV2Signing = true
+            enableV3Signing = true
             val ksPath = System.getenv("KS_PATH") ?: ""
             if (ksPath.isNotEmpty() && file(ksPath).exists()) {
                 storeFile = file(ksPath)
