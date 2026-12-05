@@ -24,7 +24,8 @@ void main() {
   test('BatchQueuedException is not a plain failure', () {
     final e = BatchQueuedException(jobName: 'batches/x', count: 3, model: 'm');
     expect(e.toString(), contains('24 小时'));
-    expect(e is Exception, isTrue);
+    expect(e.jobName, 'batches/x');
+    expect(e.count, 3);
   });
 
   test('geminiMode persists and defaults to sync', () {
