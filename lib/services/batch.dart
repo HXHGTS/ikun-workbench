@@ -1,22 +1,19 @@
-import 'dart:convert';
-import 'dart:io';
-
-import 'package:path/path.dart' as p;
-
 import '../core/models.dart';
 import '../core/rust_bridge.dart';
 import '../core/storage.dart';
 import 'providers.dart';
 
 /// Batch 异步任务的排期与收取。
-/// 全程不轮询：提交时只记录任务与到期时间，到点后单次查询。
+///
+/// 设计前提：手机可能无法直连 Gemini（需代理），所以：
+/// - 原生侧只负责「到点弹通知提醒」，不联网、不持有 Key；
+/// - 真正的取图发生在 App 内，复用用户配置的代理；
+/// - 全程不轮询，每次只发一次 GET。
 class BatchCollector {
   /// 24 小时 + 2 分钟余量，避开服务端刚好卡在边界。
   static const Duration delay = Duration(hours: 24, minutes: 2);
 
-  static const String _importManifest = 'pending_batch_import.json';
-
-  /// 提交成功后落库，并交给系统排一个 24h 后的定时任务。
+  /// 提交成功后落库，并交给系统排一个 24h 后的提醒。
   static Future<BatchJob> enqueue({
     required BatchQueuedException queued,
     required ProviderId platform,
@@ -47,31 +44,33 @@ class BatchCollector {
       error: job.error,
     );
 
-    // 交给原生层定时唤醒（自带 24h 精度兜底；失败不影响 App 内到点收取）
+    // 只排提醒，不传 Key/URL：取图必须回 App 内走代理
     try {
-      await NativeBridge.scheduleBatchAlarm(saved, apiKey: cfg.key, baseUrl: cfg.baseUrl);
+      await NativeBridge.scheduleBatchAlarm(saved);
     } catch (_) {}
     return saved;
   }
 
-  /// App 启动 / 回到前台时调用：先吃原生后台下好的图，再收本地到期的任务。
-  static Future<int> collectAll({required ProviderConfig Function() cfgOf}) async {
-    var imported = await _importNativeDownloads();
-
+  /// App 启动 / 回到前台时调用：收本地到期的任务（走用户代理）。
+  static Future<int> collectAll({
+    required ProviderConfig Function() cfgOf,
+    required ProxySettings proxy,
+  }) async {
     final due = await AppStorage.pendingBatchJobs();
     final now = DateTime.now().millisecondsSinceEpoch;
+    var imported = 0;
     for (final job in due) {
       if (job.dueAt > now) continue;
-      imported += await _collectOne(job, cfgOf().key);
+      imported += await _collectOne(job, cfgOf().key, proxy);
     }
     return imported;
   }
 
   /// 立刻尝试收取（用户手动点「现在收」），不看 dueAt。
-  static Future<int> collectOneNow(BatchJob job, String apiKey) =>
-      _collectOne(job, apiKey);
+  static Future<int> collectOneNow(BatchJob job, String apiKey, ProxySettings proxy) =>
+      _collectOne(job, apiKey, proxy);
 
-  static Future<int> _collectOne(BatchJob job, String apiKey) async {
+  static Future<int> _collectOne(BatchJob job, String apiKey, ProxySettings proxy) async {
     final cfg = ProviderConfig(
       key: apiKey,
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
@@ -82,7 +81,7 @@ class BatchCollector {
     try {
       final res = await ProviderService.fetchBatchResultOnce(
         cfg: cfg,
-        proxy: ProxySettings(mode: ProxyMode.system),
+        proxy: proxy,
         job: job,
       );
       if (res == null) {
@@ -90,7 +89,7 @@ class BatchCollector {
         job.dueAt = DateTime.now().millisecondsSinceEpoch + const Duration(hours: 6).inMilliseconds;
         await AppStorage.updateBatchJob(job);
         try {
-          await NativeBridge.scheduleBatchAlarm(job, apiKey: apiKey, baseUrl: cfg.baseUrl);
+          await NativeBridge.scheduleBatchAlarm(job);
         } catch (_) {}
         return 0;
       }
@@ -113,50 +112,25 @@ class BatchCollector {
       );
       return res.results.length;
     } catch (e) {
+      // 网络/代理失败不该判死刑：顺延 6 小时，等用户下次开着代理再试
+      final msg = e.toString();
+      final isNetwork = msg.contains('Socket') ||
+          msg.contains('proxy') ||
+          msg.contains('timeout') ||
+          msg.contains('连接') ||
+          msg.contains('Connection');
+      if (isNetwork) {
+        job.dueAt = DateTime.now().millisecondsSinceEpoch +
+            const Duration(hours: 6).inMilliseconds;
+        job.error = msg;
+        await AppStorage.updateBatchJob(job);
+        await NativeBridge.scheduleBatchAlarm(job);
+        return 0;
+      }
       job.state = 'failed';
-      job.error = e.toString();
+      job.error = msg;
       await AppStorage.updateBatchJob(job);
       await NativeBridge.notifyResult(ok: false, text: 'Batch 收取失败：$e');
-      return 0;
-    }
-  }
-
-  /// 原生后台服务把图下到 media 目录并写清单，这里导入历史记录。
-  static Future<int> _importNativeDownloads() async {
-    try {
-      final dir = Directory(AppStorage.mediaDir);
-      if (!await dir.exists()) return 0;
-      final manifest = File(p.join(dir.path, _importManifest));
-      if (!await manifest.exists()) return 0;
-
-      final raw = await manifest.readAsString();
-      await manifest.delete();
-      final list = jsonDecode(raw);
-      if (list is! List) return 0;
-
-      var n = 0;
-      for (final item in list) {
-        if (item is! Map) continue;
-        final path = item['file']?.toString() ?? '';
-        if (path.isEmpty || !await File(path).exists()) continue;
-        await AppStorage.addHistory(MediaResult(
-          kind: TaskKind.image,
-          platform: item['platform']?.toString() ?? 'Gemini 官方',
-          model: item['model']?.toString() ?? '',
-          prompt: item['prompt']?.toString() ?? '',
-          filePath: path,
-          mime: item['mime']?.toString() ?? 'image/png',
-          costText: 'Batch 5 折',
-          createdAt: (item['createdAt'] as num?)?.toInt() ??
-              DateTime.now().millisecondsSinceEpoch,
-        ));
-        n++;
-      }
-      if (n > 0) {
-        await NativeBridge.notifyResult(ok: true, text: '后台已收回 $n 张 Batch 图片');
-      }
-      return n;
-    } catch (_) {
       return 0;
     }
   }

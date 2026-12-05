@@ -119,8 +119,6 @@ class MainActivity : FlutterActivity() {
                             val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any?>()
                             val payload = org.json.JSONObject()
                             payload.put("jobName", args["jobName"]?.toString() ?: "")
-                            payload.put("apiKey", args["apiKey"]?.toString() ?: "")
-                            payload.put("baseUrl", args["baseUrl"]?.toString() ?: "")
                             payload.put("model", args["model"]?.toString() ?: "")
                             payload.put("prompt", args["prompt"]?.toString() ?: "")
                             payload.put("platform", args["platform"]?.toString() ?: "Gemini 官方")

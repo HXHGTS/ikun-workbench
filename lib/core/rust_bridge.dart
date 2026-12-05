@@ -269,18 +269,12 @@ class NativeBridge {
     }
   }
 
-  /// 排一个到点唤醒的原生定时任务（只负责取图，不轮询）。
-  static Future<bool> scheduleBatchAlarm(
-    BatchJob job, {
-    required String apiKey,
-    required String baseUrl,
-  }) async {
+  /// 排一个到点提醒（只弹通知，不联网、不传 Key）。
+  static Future<bool> scheduleBatchAlarm(BatchJob job) async {
     if (!Platform.isAndroid) return false;
     try {
       final ok = await _ch.invokeMethod<bool>('scheduleBatchAlarm', {
         'jobName': job.jobName,
-        'apiKey': apiKey,
-        'baseUrl': baseUrl,
         'model': job.model,
         'prompt': job.prompt,
         'platform': job.platform,

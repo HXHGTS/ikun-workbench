@@ -451,7 +451,7 @@ class BatchJob {
   final int createdAt;
   int dueAt;
   String state; // pending | done | failed
-  String error;
+  String error; // 最近一次失败原因（网络失败也会记，任务仍 pending）
 
   BatchJob({
     this.id,

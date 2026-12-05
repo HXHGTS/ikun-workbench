@@ -73,7 +73,10 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
   /// 回到前台或启动时：收原生后台下好的图 + 收取已到期的任务（不轮询）。
   Future<void> _collectDueJobs() async {
     try {
-      final n = await BatchCollector.collectAll(cfgOf: () => state.curCfg);
+      final n = await BatchCollector.collectAll(
+        cfgOf: () => state.curCfg,
+        proxy: state.proxy,
+      );
       await _refreshPendingJobs();
       if (n > 0 && mounted) {
         _toast('📥 已收回 $n 张 Batch 图片');
@@ -97,10 +100,11 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
         backgroundColor: const Color(0xFF22264F),
         title: const Text('Batch 需要后台权限', style: TextStyle(color: Colors.white)),
         content: const Text(
-          'Batch 异步任务会在 24 小时后自动取图，需要：\n\n'
-          '1. 通知权限 —— 结果出来时提醒你\n'
-          '2. 忽略电池优化 —— 否则系统休眠会推迟定时任务\n\n'
-          '没有这些权限也能用，只是可能收不到提醒、或被延后。',
+          'Batch 任务会在 24 小时后到期，届时弹通知提醒你回 App 取图：\n\n'
+          '1. 通知权限 —— 到点提醒你\n'
+          '2. 忽略电池优化 —— 否则系统休眠会推迟提醒\n\n'
+          '取图始终在 App 内走你的代理，不会在后台偷偷联网。\n'
+          '没有这些权限也能用，只是可能收不到提醒。',
           style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.5),
         ),
         actions: [
@@ -549,7 +553,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
   Future<void> _collectOneJob(BatchJob job) async {
     setState(() => _batchJobBusy = true);
     try {
-      final n = await BatchCollector.collectOneNow(job, state.curCfg.key);
+      final n = await BatchCollector.collectOneNow(job, state.curCfg.key, state.proxy);
       await _refreshPendingJobs();
       if (!mounted) return;
       _toast(n > 0 ? '📥 收回 $n 张图' : '任务还在跑，已顺延 6 小时', isErr: n == 0);
