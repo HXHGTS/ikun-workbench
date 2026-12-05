@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ikun_workbench/core/app_version.dart';
 import 'package:ikun_workbench/core/models.dart';
@@ -16,5 +18,18 @@ void main() {
   test('App version constants are populated', () {
     expect(RegExp(r'^\d+\.\d+\.\d+$').hasMatch(kAppVersion), isTrue);
     expect(kAppBuildNumber, greaterThan(0));
+  });
+
+  test('Gemini API mode defaults to sync and survives serialization', () {
+    final st = WorkbenchState();
+    expect(st.geminiMode, GeminiApiMode.sync);
+
+    st.geminiMode = GeminiApiMode.batch;
+    final restored = WorkbenchState.fromJsonMap(jsonDecode(st.toJsonString()) as Map<String, dynamic>);
+    expect(restored.geminiMode, GeminiApiMode.batch);
+
+    // 旧存档没有该字段时回落同步
+    final legacy = WorkbenchState.fromJsonMap(jsonDecode('{"platform":"gemini"}') as Map<String, dynamic>);
+    expect(legacy.geminiMode, GeminiApiMode.sync);
   });
 }

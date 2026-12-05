@@ -327,6 +327,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> {
             effort: state.effort,
             transparent: state.transparent,
             n: state.n,
+            apiMode: state.geminiMode,
           ),
         );
         for (final rec in list) {
@@ -818,6 +819,24 @@ class _WorkbenchPageState extends State<WorkbenchPage> {
                 _save();
                 setState(() {});
               },
+            ),
+          ],
+          if (state.platform == ProviderId.gemini && state.task == TaskKind.image) ...[
+            _lb('接口模式', '· ${state.geminiMode.hint}'),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final m in GeminiApiMode.values)
+                  _chip(
+                    label: m.label,
+                    on: state.geminiMode == m,
+                    onTap: () {
+                      setState(() => state.geminiMode = m);
+                      _save();
+                    },
+                  ),
+              ],
             ),
           ],
           _lb('提示词 Prompt', state.task == TaskKind.image ? '（支持添加最多 4 张参考图）' : '（参考图=首帧/尾帧）'),

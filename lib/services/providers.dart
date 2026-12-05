@@ -16,6 +16,7 @@ class GenImageParams {
   final String effort;
   final bool transparent;
   final int n;
+  final GeminiApiMode apiMode;
 
   const GenImageParams({
     required this.model,
@@ -27,6 +28,7 @@ class GenImageParams {
     required this.effort,
     required this.transparent,
     required this.n,
+    this.apiMode = GeminiApiMode.sync,
   });
 }
 
@@ -745,6 +747,134 @@ class ProviderService {
             ));
           }
         }
+      } else if (p.apiMode == GeminiApiMode.interactions) {
+        // Interactions API（官方新接口，同步返回）
+        final input = <Map<String, dynamic>>[];
+        for (final rp in p.refPaths) {
+          final f = await _readFileB64(rp);
+          input.add({'type': 'image', 'mime_type': f.mime, 'data': f.b64});
+        }
+        input.add({'type': 'text', 'text': p.prompt});
+
+        final rf = <String, dynamic>{'type': 'image'};
+        if (p.ratio.isNotEmpty && p.ratio != 'custom') rf['aspect_ratio'] = p.ratio;
+        if (p.res.isNotEmpty && p.res != 'custom' && !mLower.contains('2.5-flash-image')) {
+          rf['image_size'] = p.res;
+        }
+        final body = <String, dynamic>{
+          'model': p.model,
+          'input': input,
+          'response_format': rf,
+          'store': true,
+          'stream': false,
+        };
+
+        final rounds = p.n.clamp(1, 4);
+        for (var i = 0; i < rounds; i++) {
+          final r = await RustHttpClient.request(
+            method: 'POST',
+            url: '$base/interactions',
+            headers: _authHeaders(id, cfg.key, jsonBody: true),
+            body: jsonEncode(body),
+            proxy: proxy,
+            timeoutMs: 300000,
+          );
+          if (!r.ok) {
+            if (rawItems.isNotEmpty) break;
+            throw Exception(_fmtErr(r));
+          }
+          lastBody = r.jsonBody;
+          // 只从返回体里取图，剔除 input（避免把参考图当成结果回显）
+          if (lastBody is Map) {
+            final rest = Map.of(lastBody);
+            rest.remove('input');
+            rest.remove('inputs');
+            _collectAnyImages(rest, rawItems);
+          } else {
+            _collectAnyImages(lastBody, rawItems);
+          }
+        }
+      } else if (p.apiMode == GeminiApiMode.batch) {
+        // Batch API（异步，5 折）：提交 → 轮询 → 取图
+        final parts = <Map<String, dynamic>>[];
+        for (final rp in p.refPaths) {
+          final f = await _readFileB64(rp);
+          parts.add({
+            'inline_data': {'mime_type': f.mime, 'data': f.b64}
+          });
+        }
+        parts.add({'text': p.prompt});
+
+        final imgCfg = <String, dynamic>{};
+        if (p.ratio.isNotEmpty && p.ratio != 'custom') imgCfg['aspectRatio'] = p.ratio;
+        if (p.res.isNotEmpty && p.res != 'custom' && !mLower.contains('2.5-flash-image')) {
+          imgCfg['imageSize'] = p.res;
+        }
+        final genCfg = <String, dynamic>{
+          'responseModalities': ['TEXT', 'IMAGE'],
+          if (imgCfg.isNotEmpty) 'imageConfig': imgCfg,
+        };
+        final rounds = p.n.clamp(1, 4);
+        final requests = List<Map<String, dynamic>>.generate(
+          rounds,
+          (_) => {
+            'request': {
+              'contents': [
+                {'role': 'user', 'parts': parts}
+              ],
+              'generationConfig': genCfg,
+            }
+          },
+        );
+        final body = {
+          'batch': {
+            'display_name': 'ikun-${DateTime.now().millisecondsSinceEpoch}',
+            'input_config': {
+              'requests': {'requests': requests}
+            },
+          }
+        };
+
+        final r = await RustHttpClient.request(
+          method: 'POST',
+          url: '$base/models/${p.model}:batchGenerateContent',
+          headers: _authHeaders(id, cfg.key, jsonBody: true),
+          body: jsonEncode(body),
+          proxy: proxy,
+          timeoutMs: 120000,
+        );
+        if (!r.ok) throw Exception(_fmtErr(r));
+        final opName = ((r.jsonBody as Map?)?['name'] ?? '').toString();
+        if (opName.isEmpty) throw Exception('Batch 提交未返回任务名：${_fmtErr(r)}');
+
+        const done = {'JOB_STATE_SUCCEEDED', 'JOB_STATE_FAILED', 'JOB_STATE_CANCELLED', 'JOB_STATE_EXPIRED'};
+        String stateName = 'JOB_STATE_PENDING';
+        Map? batchObj;
+        for (var waited = 0; waited < 900; waited += 15) {
+          await Future<void>.delayed(const Duration(seconds: 15));
+          final pr = await RustHttpClient.request(
+            method: 'GET',
+            url: '$base/$opName',
+            headers: _authHeaders(id, cfg.key),
+            proxy: proxy,
+            timeoutMs: 60000,
+          );
+          if (!pr.ok) continue;
+          batchObj = pr.jsonBody as Map?;
+          stateName = (batchObj?['state'] ?? batchObj?['metadata']?['state'] ?? '').toString();
+          if (done.contains(stateName)) break;
+        }
+
+        if (stateName == 'JOB_STATE_SUCCEEDED') {
+          final dest = batchObj?['dest'] ?? batchObj?['response']?['dest'];
+          final list = (dest?['inlinedResponses'] ?? dest?['inlined_responses']) as List? ?? [];
+          for (final item in list) {
+            if (item is Map) _collectAnyImages(item['response'] ?? item, rawItems);
+          }
+          if (rawItems.isEmpty) throw Exception('Batch 完成但没有返回图片，请检查提示词或安全策略');
+        } else {
+          throw Exception('Batch 任务未在等待窗口内完成（状态 $stateName）\n任务名：$opName\n可稍后用该名称取回结果');
+        }
       } else {
         // Gemini 原生图像模型 (:generateContent)
         final parts = <Map<String, dynamic>>[];
@@ -1024,6 +1154,30 @@ class ProviderService {
       ));
     }
     return out;
+  }
+
+  /// 递归从任意 JSON 结构里捞出图片（兼容 inlineData / inline_data / image 三种写法）
+  static void _collectAnyImages(dynamic node, List<({String? b64, String? url, String mime})> out) {
+    if (node is List) {
+      for (final e in node) {
+        _collectAnyImages(e, out);
+      }
+      return;
+    }
+    if (node is! Map) return;
+    for (final entry in node.entries) {
+      final k = entry.key.toString();
+      final v = entry.value;
+      if ((k == 'inlineData' || k == 'inline_data' || k == 'image') && v is Map) {
+        final data = v['data'];
+        final mime = (v['mimeType'] ?? v['mime_type'] ?? 'image/png').toString();
+        if (data is String && data.isNotEmpty) {
+          out.add((b64: data, url: null, mime: mime));
+          continue;
+        }
+      }
+      if (v is Map || v is List) _collectAnyImages(v, out);
+    }
   }
 
   static void _collectDataList(dynamic data, List<({String? b64, String? url, String mime})> out) {

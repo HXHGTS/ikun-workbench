@@ -45,6 +45,32 @@ enum ProxyMode {
       };
 }
 
+/// Gemini 官方的请求模式：同步、Interactions、Batch 异步。
+enum GeminiApiMode {
+  sync,
+  interactions,
+  batch;
+
+  String get label => switch (this) {
+        GeminiApiMode.sync => '同步',
+        GeminiApiMode.interactions => 'Interactions',
+        GeminiApiMode.batch => 'Batch 异步',
+      };
+
+  String get hint => switch (this) {
+        GeminiApiMode.sync => 'generateContent，立刻返回',
+        GeminiApiMode.interactions => 'Interactions API，官方新接口',
+        GeminiApiMode.batch => '5 折，最长 24h 返回',
+      };
+
+  static GeminiApiMode tryParse(String? raw) {
+    for (final v in values) {
+      if (v.name == raw) return v;
+    }
+    return GeminiApiMode.sync;
+  }
+}
+
 class WallpaperPreset {
   final String id;
   final String title;
@@ -248,6 +274,7 @@ class WorkbenchState {
   PromptLang optimizeLang;
   bool notifEnabled;
   String notifPriority;
+  GeminiApiMode geminiMode;
   Map<ProviderId, ProviderConfig> platforms;
   Map<ProviderId, ModelCacheEntry> modelCache;
   ProxySettings proxy;
@@ -271,6 +298,7 @@ class WorkbenchState {
     this.optimizeLang = PromptLang.zh,
     this.notifEnabled = true,
     this.notifPriority = 'default',
+    this.geminiMode = GeminiApiMode.sync,
     Map<ProviderId, ProviderConfig>? platforms,
     Map<ProviderId, ModelCacheEntry>? modelCache,
     ProxySettings? proxy,
@@ -348,6 +376,7 @@ class WorkbenchState {
       'optimizeLang': optimizeLang.name,
       'notifEnabled': notifEnabled,
       'notifPriority': notifPriority,
+      'geminiMode': geminiMode.name,
       'platforms': pMap,
       'modelCache': cMap,
       'proxy': proxy.toJson(),
@@ -402,6 +431,7 @@ class WorkbenchState {
       optimizeLang: parsedLang,
       notifEnabled: d['notifEnabled'] != false,
       notifPriority: (d['notifPriority'] as String?) ?? 'default',
+      geminiMode: GeminiApiMode.tryParse(d['geminiMode'] as String?),
       platforms: defs,
       modelCache: cache,
       proxy: ProxySettings.fromJson(d['proxy'] as Map<String, dynamic>?),
