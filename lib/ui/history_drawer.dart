@@ -28,6 +28,7 @@ class HistoryDrawerState extends State<HistoryDrawer> {
   List<BatchJob> _jobs = [];
   _HistTab _tab = _HistTab.generated;
   bool _loading = true;
+  bool _inFlight = false;
   bool _selMode = false;
   bool _batchBusy = false;
   final Set<int> _selIds = {};
@@ -42,6 +43,8 @@ class HistoryDrawerState extends State<HistoryDrawer> {
   Future<void> reload() => _reload();
 
   Future<void> _reload() async {
+    if (_inFlight) return; // 避免 initState 与外部刷新并发拉取
+    _inFlight = true;
     setState(() => _loading = true);
     try {
       final rows = await AppStorage.listHistory();
@@ -56,6 +59,8 @@ class HistoryDrawerState extends State<HistoryDrawer> {
       if (!mounted) return;
       setState(() => _loading = false);
       widget.onToast('读取历史失败：$e', isErr: true);
+    } finally {
+      _inFlight = false;
     }
   }
 
