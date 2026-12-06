@@ -1,8 +1,7 @@
 name: Build Flutter + Rust
 
 on:
-  push:
-    branches: [main, feat/flutter-rust]
+  # 只允许手动触发（GitHub Actions 页面或 gh workflow run），push 不再自动构建
   workflow_dispatch:
 
 permissions:
