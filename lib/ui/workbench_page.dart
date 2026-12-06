@@ -637,6 +637,18 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
           key: _histKey,
           onToast: _toast,
           onSaveToAlbum: _saveToAlbum,
+          onCollectNow: (job) async {
+            // Batch 只走 Gemini 官方接口，key 固定取 Gemini 平台的配置，
+            // 避免用户切到别的平台后点收图用错 Key。
+            final key = state.platforms[ProviderId.gemini]?.key ?? '';
+            if (key.isEmpty) {
+              throw Exception('未填写 Gemini 官方 Key，无法收图');
+            }
+            final n = await BatchCollector.collectOneNow(job, key, state.proxy);
+            await _refreshPendingJobs();
+            if (n > 0) _refreshBalance(force: true);
+            return n;
+          },
           onLoadToGallery: (rec) async {
             setState(() => _results.insert(0, rec));
             _toast('已从历史载入作品区 ✓');

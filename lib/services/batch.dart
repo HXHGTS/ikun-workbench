@@ -89,7 +89,20 @@ class BatchCollector {
   static Future<int> collectOneNow(BatchJob job, String apiKey, ProxySettings proxy) =>
       _collectOne(job, apiKey, proxy);
 
+  /// 同一 jobName 正在收取时的去重标记：
+  /// 防止「回前台自动收」与「提交历史里点立即收图」并发，导致同一批图重复入库。
+  static final Set<String> _inFlightJobs = <String>{};
+
   static Future<int> _collectOne(BatchJob job, String apiKey, ProxySettings proxy) async {
+    if (!_inFlightJobs.add(job.jobName)) return 0;
+    try {
+      return await _collectOneUnlocked(job, apiKey, proxy);
+    } finally {
+      _inFlightJobs.remove(job.jobName);
+    }
+  }
+
+  static Future<int> _collectOneUnlocked(BatchJob job, String apiKey, ProxySettings proxy) async {
     final cfg = ProviderConfig(
       key: apiKey,
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta',

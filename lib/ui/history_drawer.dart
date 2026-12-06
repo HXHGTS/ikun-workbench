@@ -10,11 +10,16 @@ class HistoryDrawer extends StatefulWidget {
   final Future<String> Function(MediaResult rec) onSaveToAlbum;
   final void Function(String msg, {bool isErr}) onToast;
 
+  /// 「立即收图」：走当前代理对服务端单次查询，返回本次收到的图片张数。
+  /// 为 null 时提交历史里不显示该按钮。
+  final Future<int> Function(BatchJob job)? onCollectNow;
+
   const HistoryDrawer({
     super.key,
     required this.onLoadToGallery,
     required this.onSaveToAlbum,
     required this.onToast,
+    this.onCollectNow,
   });
 
   @override
@@ -32,6 +37,7 @@ class HistoryDrawerState extends State<HistoryDrawer> {
   bool _selMode = false;
   bool _batchBusy = false;
   final Set<int> _selIds = {};
+  final Set<int> _jobBusy = {};
 
   @override
   void initState() {
@@ -42,10 +48,10 @@ class HistoryDrawerState extends State<HistoryDrawer> {
   /// 供外部（打开抽屉时）强制刷新。
   Future<void> reload() => _reload();
 
-  Future<void> _reload() async {
+  Future<void> _reload({bool silent = false}) async {
     if (_inFlight) return; // 避免 initState 与外部刷新并发拉取
     _inFlight = true;
-    setState(() => _loading = true);
+    if (!silent) setState(() => _loading = true);
     try {
       final rows = await AppStorage.listHistory();
       final jobs = await AppStorage.allBatchJobs();
@@ -145,6 +151,34 @@ class HistoryDrawerState extends State<HistoryDrawer> {
         _ => (label: '待收图', color: const Color(0xFFFFC46B)),
       };
 
+  /// 提交历史里点「立即收图」：不等整倍提醒，直接查一次服务端。
+  Future<void> _collectJobNow(BatchJob job) async {
+    final cb = widget.onCollectNow;
+    if (cb == null || job.id == null) return;
+    final id = job.id!;
+    if (_jobBusy.contains(id)) return;
+    setState(() => _jobBusy.add(id));
+    try {
+      final n = await cb(job);
+      if (!mounted) return;
+      if (n > 0) {
+        widget.onToast('📥 已收回 $n 张图，已入库生成历史');
+      } else if (job.state == 'failed') {
+        widget.onToast(
+          '收图失败：${job.error.isEmpty ? '服务端任务未返回图片' : job.error}',
+          isErr: true,
+        );
+      } else {
+        widget.onToast('古见还在打草稿，已顺延到下一轮整倍提醒（${_fmtTs(job.dueAt)}）');
+      }
+      await _reload(silent: true);
+    } catch (e) {
+      if (mounted) widget.onToast('收图失败：$e', isErr: true);
+    } finally {
+      if (mounted) setState(() => _jobBusy.remove(id));
+    }
+  }
+
   Future<void> _deleteJob(BatchJob job) async {
     if (job.id == null) return;
     final ok = await showDialog<bool>(
@@ -187,6 +221,7 @@ class HistoryDrawerState extends State<HistoryDrawer> {
       itemBuilder: (_, i) {
         final job = _jobs[i];
         final st = _stateStyle(job.state);
+        final busy = job.id != null && _jobBusy.contains(job.id);
         return Container(
           padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
           decoration: BoxDecoration(
@@ -269,6 +304,37 @@ class HistoryDrawerState extends State<HistoryDrawer> {
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(color: Colors.white.withValues(alpha: 0.45), fontSize: 10.5),
+                ),
+              ],
+              if (widget.onCollectNow != null) ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    if (job.state == 'done')
+                      Text(
+                        '✓ 已收割，无需再收',
+                        style: TextStyle(color: const Color(0xFF5DD6A2).withValues(alpha: 0.85), fontSize: 11.5),
+                      )
+                    else ...[
+                      GlassButton(
+                        primary: true,
+                        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                        onTap: busy ? null : () => _collectJobNow(job),
+                        child: Text(busy
+                            ? '⏳ 收图中…'
+                            : (job.state == 'failed' ? '↻ 再收一次' : '📥 立即收图')),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          busy ? '正在走当前代理查询服务端…' : '不等提醒，直接查一次',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(color: Colors.white.withValues(alpha: 0.42), fontSize: 10.5),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ],
             ],
@@ -378,7 +444,7 @@ class HistoryDrawerState extends State<HistoryDrawer> {
               Text(
                 _tab == _HistTab.generated
                     ? '原生 SQLite 索引 + 本地原文件直存（最多 ${AppStorage.maxHistory} 条）。点右下角 ⬇ 可直接保存到系统相册。'
-                    : 'Batch 异步任务提交记录（含排队中 / 已收图 / 失败），保留任务名便于随时回查。',
+                    : 'Batch 异步任务提交记录（含排队中 / 已收图 / 失败），保留任务名便于随时回查。点「📥 立即收图」可不等整倍提醒，直接走当前代理查一次并入库。',
                 style: TextStyle(color: Colors.white.withValues(alpha: 0.62), fontSize: 11.5),
               ),
               const SizedBox(height: 10),
