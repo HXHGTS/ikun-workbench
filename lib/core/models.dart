@@ -154,19 +154,23 @@ class ModelCacheEntry {
   List<String> img;
   List<String> vid;
   List<String> chat;
+  List<String> visionChat;
 
   ModelCacheEntry({
     List<String>? img,
     List<String>? vid,
     List<String>? chat,
+    List<String>? visionChat,
   })  : img = img ?? [],
         vid = vid ?? [],
-        chat = chat ?? [];
+        chat = chat ?? [],
+        visionChat = visionChat ?? [];
 
   Map<String, dynamic> toJson() => {
         'img': img,
         'vid': vid,
         'chat': chat,
+        'visionChat': visionChat,
       };
 
   static ModelCacheEntry fromJson(Map<String, dynamic>? j) {
@@ -175,6 +179,7 @@ class ModelCacheEntry {
       img: (j['img'] as List?)?.map((e) => e.toString()).toList() ?? [],
       vid: (j['vid'] as List?)?.map((e) => e.toString()).toList() ?? [],
       chat: (j['chat'] as List?)?.map((e) => e.toString()).toList() ?? [],
+      visionChat: (j['visionChat'] as List?)?.map((e) => e.toString()).toList() ?? [],
     );
   }
 }

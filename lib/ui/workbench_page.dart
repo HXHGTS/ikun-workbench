@@ -193,9 +193,14 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
           .where((m) => m.isNotEmpty)
           .toList();
     }
-    return {...ProviderService.defaultChatModels(state.platform), ...?(c?.chat)}
-        .where((m) => m.isNotEmpty)
-        .toList();
+    final base = {...ProviderService.defaultChatModels(state.platform), ...?(c?.chat)}
+        .where((m) => m.isNotEmpty);
+    if (state.task == TaskKind.image && _refPaths.isNotEmpty) {
+      return base
+          .where((m) => ProviderService.supportsVisionChatModel(m, cache: c))
+          .toList();
+    }
+    return base.toList();
   }
 
   Future<void> _fetchModels() async {
@@ -281,6 +286,12 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
     }
     state.curCfg.chatModel = _chatModelCtrl.text.trim();
     _save();
+    final useRefs = state.task == TaskKind.image && _refPaths.isNotEmpty;
+    final cache = state.modelCache[state.platform];
+    if (useRefs && !ProviderService.supportsVisionChatModel(state.curCfg.chatModel, cache: cache)) {
+      _toast('生图带参考图时，优化模型必须具备视觉能力，请先换选视觉模型', isErr: true);
+      return;
+    }
     setState(() => _optimizing = true);
     try {
       final improved = await ProviderService.optimizePrompt(
@@ -290,6 +301,8 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
         task: state.task,
         lang: state.optimizeLang,
         inputPrompt: raw,
+        refPaths: useRefs ? List.of(_refPaths) : const [],
+        modelCache: cache,
       );
       if (!mounted) return;
       setState(() {
@@ -1024,18 +1037,61 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
             ),
           ],
           // 提示词框下方：当前平台对话模型 + 中英文开关 + 优化提示词按钮
-          _lb('提示词优化（当前平台对话模型）'),
+          _lb(
+            '提示词优化（当前平台对话模型）',
+            state.task == TaskKind.image && _refPaths.isNotEmpty
+                ? '· 已附参考图，仅限视觉模型（同步接口）'
+                : (state.platform == ProviderId.gemini ? '· 强制同步接口' : ''),
+          ),
           ModelComboField(
             controller: _chatModelCtrl,
             models: _modelsFor('chat'),
-            hint: '选择对话模型用于润色提示词',
+            hint: state.task == TaskKind.image && _refPaths.isNotEmpty
+                ? '请选择支持视觉的对话模型'
+                : '选择对话模型用于润色提示词',
             loading: _fetchingModels,
             onFetch: _fetchModels,
             onChanged: (v) {
               cfg.chatModel = v.trim();
               _save();
+              setState(() {});
             },
           ),
+          if (state.task == TaskKind.image &&
+              _refPaths.isNotEmpty &&
+              !ProviderService.supportsVisionChatModel(
+                _chatModelCtrl.text,
+                cache: state.modelCache[state.platform],
+              )) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                const Expanded(
+                  child: Text(
+                    '⚠ 当前模型不支持视觉，带参考图优化时将被拦截',
+                    style: TextStyle(color: Color(0xFFFF9DB0), fontSize: 11.5),
+                  ),
+                ),
+                if (_modelsFor('chat').isNotEmpty)
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: const Size(0, 26),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    onPressed: () {
+                      final rec = _modelsFor('chat').first;
+                      setState(() {
+                        _chatModelCtrl.text = rec;
+                        cfg.chatModel = rec;
+                      });
+                      _save();
+                    },
+                    child: const Text('切到视觉模型', style: TextStyle(fontSize: 11.5, color: Color(0xFF9FA8FF))),
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: 8),
           Row(
             children: [

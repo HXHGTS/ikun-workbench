@@ -1,12 +1,19 @@
 import 'models.dart';
 
 class PromptOptimizerPrompts {
-  static String buildSystemPrompt(TaskKind task, PromptLang lang) {
+  static String buildSystemPrompt(
+    TaskKind task,
+    PromptLang lang, {
+    bool hasRefs = false,
+  }) {
     final langRule = lang == PromptLang.en
         ? 'Output language MUST be natural, idiomatic, descriptive English suitable for top-tier image/video generation models (translate if the user input is in Chinese or another language).'
         : '输出语言必须为简体中文（如果用户输入了核心英文专有名词可适度保留或自然融合），表达凝练生动、画面感强。';
 
     if (task == TaskKind.image) {
+      final refRule = hasRefs
+          ? '\n6. 【参考图强制要求】用户随消息附带了参考图片。你必须先仔细观察参考图中的人物外貌、发型发色、服饰细节、画风质感、色调与构图关系，再结合用户的修改/创作要求优化提示词；不得凭空捏造与参考图冲突的外貌或画风。'
+          : '';
       return '''
 你是一位精通 AI 图像生成的资深提示词架构师（Prompt Engineer）。请将用户输入的简短、口语化或零散的描述，改写并润色为结构完整、视觉细节丰富、直接可用作高质量生图的专业提示词。
 
@@ -19,7 +26,7 @@ class PromptOptimizerPrompts {
    - 场景与画风：环境细节、艺术风格（摄影写实/日系动画/水彩/3D 渲染等，顺应用户原有倾向）。
 3. 严禁堆砌无意义的“8K, masterpiece, best quality, ultra detailed”等机械废词。
 4. $langRule
-5. 只直接输出最终优化后的提示词正文，禁止任何开场白、解释说明、引号或 Markdown 代码块包裹。
+5. 只直接输出最终优化后的提示词正文，禁止任何开场白、解释说明、引号或 Markdown 代码块包裹。$refRule
 '''.trim();
     }
 
@@ -36,5 +43,19 @@ class PromptOptimizerPrompts {
 4. $langRule
 5. 只直接输出最终优化后的提示词正文，禁止任何开场白、解释说明、引号或 Markdown 代码块包裹。
 '''.trim();
+  }
+
+  /// 构造发送给优化模型的用户提示词文本；带参考图时明确加入「根据上传的图片」。
+  static String buildUserPrompt(
+    String inputPrompt, {
+    required PromptLang lang,
+    bool hasRefs = false,
+  }) {
+    final trimmed = inputPrompt.trim();
+    if (!hasRefs) return trimmed;
+    if (lang == PromptLang.en) {
+      return '根据上传的图片（Based on the uploaded reference image(s)），请结合图片画面内容与细节优化以下英文生图提示词：\n$trimmed';
+    }
+    return '根据上传的图片，请结合图片画面内容与细节优化以下生图提示词：\n$trimmed';
   }
 }

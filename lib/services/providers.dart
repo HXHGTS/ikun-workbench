@@ -424,10 +424,12 @@ class ProviderService {
           chats.add(rawName);
         }
       }
+      final finalChats = chats.isNotEmpty ? chats : defaultChatModels(id);
       return ModelCacheEntry(
         img: imgs.isNotEmpty ? imgs : defaultImgModels(id),
         vid: vids.isNotEmpty ? vids : defaultVidModels(id),
-        chat: chats.isNotEmpty ? chats : defaultChatModels(id),
+        chat: finalChats,
+        visionChat: finalChats.where((m) => supportsVisionChatModel(m)).toList(),
       );
     }
 
@@ -446,6 +448,7 @@ class ProviderService {
     final img = <String>[];
     final vid = <String>[];
     final chat = <String>[];
+    final visionChat = <String>[];
     final nonChatRe = RegExp(
       r't2v|i2v|video|sora|kling|veo|seedance|hailuo|wan\d|image|dall|flux|seedream|imagen|banana|embed|whisper|tts|audio|moderation',
       caseSensitive: false,
@@ -461,11 +464,15 @@ class ProviderService {
       final outMods = arch is Map && arch['output_modalities'] is List
           ? (arch['output_modalities'] as List).map((e) => e.toString()).toList()
           : <String>[];
+      final inMods = arch is Map && arch['input_modalities'] is List
+          ? (arch['input_modalities'] as List).map((e) => e.toString()).toList()
+          : <String>[];
 
       if (id == ProviderId.openrouter) {
         if (outMods.contains('image')) img.add(mid);
         if (outMods.contains('text') && !outMods.contains('image') && !vidRe.hasMatch(mid)) {
           chat.add(mid);
+          if (inMods.contains('image')) visionChat.add(mid);
         }
       } else {
         if (imgRe.hasMatch(mid) && !vidRe.hasMatch(mid)) {
@@ -474,6 +481,7 @@ class ProviderService {
           vid.add(mid);
         } else if (!nonChatRe.hasMatch(mid)) {
           chat.add(mid);
+          if (inMods.contains('image')) visionChat.add(mid);
         }
       }
     }
@@ -495,10 +503,12 @@ class ProviderService {
     }
 
     final allIds = data.whereType<Map>().map((e) => e['id']?.toString() ?? '').where((s) => s.isNotEmpty).toList();
+    final finalChats = chat.isNotEmpty ? chat.toSet().toList() : allIds;
     return ModelCacheEntry(
       img: img.isNotEmpty ? img.toSet().toList() : allIds,
       vid: vid.toSet().toList(),
-      chat: chat.isNotEmpty ? chat.toSet().toList() : allIds,
+      chat: finalChats,
+      visionChat: visionChat.toSet().toList(),
     );
   }
 
@@ -607,7 +617,47 @@ class ProviderService {
     return parts.isEmpty ? '' : ' · 💰 ${parts.join(' · ')}';
   }
 
+  /// 判断对话模型是否支持视觉输入（结合参考图优化时做强制门禁）。
+  /// 优先采用远端接口返回的 input_modalities（visionChat 缓存），未提供时按已知模型家族精确识别。
+  static bool supportsVisionChatModel(String rawModel, {ModelCacheEntry? cache}) {
+    final m = rawModel.trim();
+    if (m.isEmpty) return false;
+    final lower = m.toLowerCase();
+
+    // 明显不是视觉对话的专用/纯文本模型一律拦截
+    if (RegExp(r'tts|transcribe|embedding|whisper|moderation|lyria|imagen|dall|flux|seedream|t2v|i2v').hasMatch(lower)) {
+      return false;
+    }
+
+    if (cache != null && cache.visionChat.isNotEmpty) {
+      if (cache.visionChat.contains(m)) return true;
+      if (cache.chat.contains(m)) return false;
+    }
+
+    // 已知纯文本家族（除非明确带视觉/多模态后缀）
+    final hasVisionTag = RegExp(r'(-|_|/)vl\b|\bvl-|vision|multimodal|omni|pixtral|qvq|glm-[45]\.\d*v\b|glm-4v').hasMatch(lower);
+    if (RegExp(r'deepseek|gpt-3\.5|o1-mini|o1-preview|qwq|gemma-2|llama-3\.1|llama-3-').hasMatch(lower) && !hasVisionTag) {
+      return false;
+    }
+    if (RegExp(r'qwen[0-9.]*-(turbo|plus|max|long|coder)').hasMatch(lower) && !hasVisionTag) {
+      return false;
+    }
+
+    // 已知支持视觉输入的多模态家族
+    if (hasVisionTag) return true;
+    if (lower.contains('gemini') || lower.contains('gemma-3')) return true;
+    if (RegExp(r'gpt-4o|gpt-4\.1|gpt-4\.5|gpt-4-turbo|gpt-5|chatgpt-4o|\bo3\b|\bo4').hasMatch(lower)) {
+      return true;
+    }
+    if (RegExp(r'\bo1\b').hasMatch(lower)) return true;
+    if (RegExp(r'claude-3|claude-(sonnet|opus|haiku)-4|claude-4').hasMatch(lower)) return true;
+    if (RegExp(r'grok-(2-vision|3|4)|llama-3\.2-(11|90)b|llama-4').hasMatch(lower)) return true;
+
+    return false;
+  }
+
   /* ═══════════ 提示词优化 ═══════════ */
+  /// 注意：优化提示词始终采用同步接口；涉及 Gemini 官方时强制直走 :generateContent，严禁采用异步 Batch/Interactions。
   static Future<String> optimizePrompt({
     required ProviderId id,
     required ProviderConfig cfg,
@@ -615,15 +665,40 @@ class ProviderService {
     required TaskKind task,
     required PromptLang lang,
     required String inputPrompt,
+    List<String> refPaths = const [],
+    ModelCacheEntry? modelCache,
   }) async {
     if (cfg.key.trim().isEmpty) throw Exception('请先填写 ${id.label} 的 API Key');
     final chatModel = cfg.chatModel.trim();
     if (chatModel.isEmpty) throw Exception('请先选择或填写对话模型 ID');
-    final sys = PromptOptimizerPrompts.buildSystemPrompt(task, lang);
+
+    final useRefs = task == TaskKind.image && refPaths.isNotEmpty;
+    if (useRefs && !supportsVisionChatModel(chatModel, cache: modelCache)) {
+      throw Exception('生图包含参考图时，优化提示词的模型必须支持视觉能力（当前「$chatModel」不支持，请改选如 gemini-2.5-flash / gpt-4o-mini 等视觉模型）');
+    }
+
+    final sys = PromptOptimizerPrompts.buildSystemPrompt(task, lang, hasRefs: useRefs);
+    final userText = PromptOptimizerPrompts.buildUserPrompt(
+      inputPrompt,
+      lang: lang,
+      hasRefs: useRefs,
+    );
     final base = _cleanBase(cfg.baseUrl);
 
     String out = '';
     if (id == ProviderId.gemini) {
+      // 严禁采用异步：Gemini 提示词优化永远同步调用 :generateContent（不使用 batchGenerateContent 或 background 模式）
+      final userParts = <Map<String, dynamic>>[];
+      if (useRefs) {
+        for (final rp in refPaths) {
+          final f = await _readFileB64(rp);
+          userParts.add({
+            'inline_data': {'mime_type': f.mime, 'data': f.b64}
+          });
+        }
+      }
+      userParts.add({'text': userText});
+
       final payload = {
         'systemInstruction': {
           'parts': [
@@ -633,9 +708,7 @@ class ProviderService {
         'contents': [
           {
             'role': 'user',
-            'parts': [
-              {'text': inputPrompt}
-            ],
+            'parts': userParts,
           }
         ],
       };
@@ -659,11 +732,26 @@ class ProviderService {
             .join('\n');
       }
     } else {
+      final dynamic userContent;
+      if (useRefs) {
+        final contentParts = <Map<String, dynamic>>[
+          {'type': 'text', 'text': userText},
+        ];
+        for (final rp in refPaths) {
+          contentParts.add({
+            'type': 'image_url',
+            'image_url': {'url': await _readFileDataUrl(rp)},
+          });
+        }
+        userContent = contentParts;
+      } else {
+        userContent = userText;
+      }
       final payload = {
         'model': chatModel,
         'messages': [
           {'role': 'system', 'content': sys},
-          {'role': 'user', 'content': inputPrompt},
+          {'role': 'user', 'content': userContent},
         ],
         'temperature': 0.7,
       };
