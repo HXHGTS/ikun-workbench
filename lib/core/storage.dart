@@ -27,7 +27,7 @@ class AppStorage {
     final dbPath = p.join(appDir.path, 'komi_history.db');
     _db = await openDatabase(
       dbPath,
-      version: 2,
+      version: 3,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE history (
@@ -47,6 +47,13 @@ class AppStorage {
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) await _createBatchTable(db);
+        if (oldVersion < 3) {
+          try {
+            await db.execute(
+              'ALTER TABLE batch_jobs ADD COLUMN interval_ms INTEGER NOT NULL DEFAULT 86400000',
+            );
+          } catch (_) {}
+        }
       },
     );
   }
@@ -141,6 +148,7 @@ class AppStorage {
         prompt TEXT NOT NULL,
         count INTEGER NOT NULL,
         created_at INTEGER NOT NULL,
+        interval_ms INTEGER NOT NULL DEFAULT 86400000,
         due_at INTEGER NOT NULL,
         state TEXT NOT NULL,
         error TEXT NOT NULL

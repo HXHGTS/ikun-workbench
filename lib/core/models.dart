@@ -60,7 +60,7 @@ enum GeminiApiMode {
   String get hint => switch (this) {
         GeminiApiMode.sync => 'generateContent，立刻返回',
         GeminiApiMode.interactions => 'Interactions API，官方新接口',
-        GeminiApiMode.batch => '5 折，最长 24h 返回',
+        GeminiApiMode.batch => '5 折异步，到点喊你打开 App 试收',
       };
 
   static GeminiApiMode tryParse(String? raw) {
@@ -275,6 +275,7 @@ class WorkbenchState {
   bool notifEnabled;
   String notifPriority;
   GeminiApiMode geminiMode;
+  double batchReminderHours;
   Map<ProviderId, ProviderConfig> platforms;
   Map<ProviderId, ModelCacheEntry> modelCache;
   ProxySettings proxy;
@@ -299,6 +300,7 @@ class WorkbenchState {
     this.notifEnabled = true,
     this.notifPriority = 'default',
     this.geminiMode = GeminiApiMode.sync,
+    this.batchReminderHours = 24.0,
     Map<ProviderId, ProviderConfig>? platforms,
     Map<ProviderId, ModelCacheEntry>? modelCache,
     ProxySettings? proxy,
@@ -377,6 +379,7 @@ class WorkbenchState {
       'notifEnabled': notifEnabled,
       'notifPriority': notifPriority,
       'geminiMode': geminiMode.name,
+      'batchReminderHours': batchReminderHours,
       'platforms': pMap,
       'modelCache': cMap,
       'proxy': proxy.toJson(),
@@ -432,6 +435,7 @@ class WorkbenchState {
       notifEnabled: d['notifEnabled'] != false,
       notifPriority: (d['notifPriority'] as String?) ?? 'default',
       geminiMode: GeminiApiMode.tryParse(d['geminiMode'] as String?),
+      batchReminderHours: sanitizeBatchHours(d['batchReminderHours'] as num?),
       platforms: defs,
       modelCache: cache,
       proxy: ProxySettings.fromJson(d['proxy'] as Map<String, dynamic>?),
@@ -440,7 +444,20 @@ class WorkbenchState {
   }
 }
 
-/// Batch 任务：只记录、不轮询，到期由定时任务取回。
+/// 把提醒间隔规范化到 0.5h ~ 72h（步进 0.5h）。
+double sanitizeBatchHours(num? raw) {
+  if (raw == null || raw.isNaN || raw.isInfinite) return 24.0;
+  final stepped = (raw * 2).round() / 2.0;
+  return stepped.clamp(0.5, 72.0);
+}
+
+/// 格式化小时显示（如 0.5 / 2 / 24）。
+String formatBatchHours(double h) {
+  final v = sanitizeBatchHours(h);
+  return (v - v.roundToDouble()).abs() < 0.01 ? v.round().toString() : v.toStringAsFixed(1);
+}
+
+/// Batch 任务：只记录、不轮询，到期由定时任务发提醒。
 class BatchJob {
   final int? id;
   final String jobName;
@@ -449,6 +466,7 @@ class BatchJob {
   final String prompt;
   final int count;
   final int createdAt;
+  final int intervalMs;
   int dueAt;
   String state; // pending | done | failed
   String error; // 最近一次失败原因（网络失败也会记，任务仍 pending）
@@ -461,6 +479,7 @@ class BatchJob {
     required this.prompt,
     required this.count,
     required this.createdAt,
+    this.intervalMs = 24 * 60 * 60 * 1000,
     required this.dueAt,
     this.state = 'pending',
     this.error = '',
@@ -474,6 +493,7 @@ class BatchJob {
         'prompt': prompt,
         'count': count,
         'created_at': createdAt,
+        'interval_ms': intervalMs,
         'due_at': dueAt,
         'state': state,
         'error': error,
@@ -487,6 +507,7 @@ class BatchJob {
         prompt: m['prompt'] as String? ?? '',
         count: (m['count'] as int?) ?? 1,
         createdAt: (m['created_at'] as int?) ?? 0,
+        intervalMs: (m['interval_ms'] as int?) ?? (24 * 60 * 60 * 1000),
         dueAt: (m['due_at'] as int?) ?? 0,
         state: m['state'] as String? ?? 'pending',
         error: m['error'] as String? ?? '',
@@ -506,7 +527,7 @@ class BatchQueuedException implements Exception {
   });
 
   @override
-  String toString() => '已提交 Batch 任务 $jobName（$count 张），24 小时后自动取回';
+  String toString() => '已提交 Batch 任务 $jobName（$count 张），将在设定时间提醒你来试收';
 }
 
 class MediaResult {

@@ -279,6 +279,8 @@ class NativeBridge {
         'prompt': job.prompt,
         'platform': job.platform,
         'count': job.count,
+        'createdAt': job.createdAt,
+        'intervalMs': job.intervalMs,
         'dueAt': job.dueAt,
       });
       return ok ?? false;

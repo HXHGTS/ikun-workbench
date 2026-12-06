@@ -123,6 +123,8 @@ class MainActivity : FlutterActivity() {
                             payload.put("prompt", args["prompt"]?.toString() ?: "")
                             payload.put("platform", args["platform"]?.toString() ?: "Gemini 官方")
                             payload.put("count", (args["count"] as? Number)?.toInt() ?: 1)
+                            payload.put("createdAt", (args["createdAt"] as? Number)?.toLong() ?: System.currentTimeMillis())
+                            payload.put("intervalMs", (args["intervalMs"] as? Number)?.toLong() ?: 86_400_000L)
                             val dueAt = (args["dueAt"] as? Number)?.toLong() ?: 0L
                             payload.put("dueAt", dueAt)
                             result.success(KomiBatchAlarm.schedule(applicationContext, payload, dueAt))

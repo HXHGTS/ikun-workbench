@@ -9,21 +9,25 @@ import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
- * Batch 异步任务的「到点提醒」。
- *
- * 只负责在 24 小时到期时弹一条通知，不做任何网络请求——
- * 用户手机可能无法直连 Gemini，取图必须回到 App 内走代理。
+ * Batch 异步任务的「到点提醒」：
+ * - 只弹通知提醒用户打开 App 试试收图，绝不联网、也不声称“自动收图”；
+ * - 若用户还没来收（或未取消），到点后会自动把闹钟顺延到「设定间隔的下一个整数倍」。
  */
 object KomiBatchAlarm {
     private const val PREFS = "ikun_batch_alarms"
+    private const val MIN_STEP_MS = 30L * 60L * 1000L // 0.5h
+    private const val WEEK_MS = 7L * 24L * 60L * 60L * 1000L
     const val NOTIF_ID = 1101
 
     fun schedule(c: Context, payload: JSONObject, dueAt: Long): Boolean {
         val jobName = payload.optString("jobName")
         if (jobName.isEmpty()) return false
 
+        payload.put("dueAt", dueAt)
         val sp = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         sp.edit().putString(jobName, payload.toString()).apply()
 
@@ -64,7 +68,25 @@ object KomiBatchAlarm {
         }
     }
 
-    /** 到期通知：点一下直接进 App 收图。 */
+    fun nextMultipleDueAt(createdAt: Long, now: Long, intervalMs: Long): Long {
+        val step = max(intervalMs, MIN_STEP_MS)
+        if (now < createdAt + step) return createdAt + step
+        val k = ((now - createdAt) / step) + 1L
+        return createdAt + k * step
+    }
+
+    private fun formatHours(intervalMs: Long): String {
+        val h = max(intervalMs, MIN_STEP_MS).toDouble() / 3_600_000.0
+        val rounded = (h * 2.0).roundToInt() / 2.0
+        val tenths = (rounded * 10.0).roundToInt()
+        return if (tenths % 10 == 0) {
+            "${tenths / 10} 小时"
+        } else {
+            "${tenths / 10}.${tenths % 10} 小时"
+        }
+    }
+
+    /** 到期通知：幽默提醒用户定好的收图时间到了，可以打开 App 试试。 */
     fun notifyDue(c: Context, payload: JSONObject) {
         KomiService.createChannels(c)
         val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -78,17 +100,38 @@ object KomiBatchAlarm {
 
         val count = payload.optInt("count", 1)
         val model = payload.optString("model")
-        val text = "$count 张图已到期 · $model\n点这里回 App 取图（走代理）"
+        val intervalMs = max(payload.optLong("intervalMs", 86_400_000L), MIN_STEP_MS)
+        val createdAt = payload.optLong("createdAt", System.currentTimeMillis() - intervalMs)
+        val now = System.currentTimeMillis()
+        val round = max(1L, ((now - createdAt + 60_000L) / intervalMs)).toInt()
+        val hText = formatHours(intervalMs)
+
+        val (title, text) = if (round <= 1) {
+            "⏰ 叮咚！定好的 $hText 收图时间到啦" to
+                "古见大小姐可能已经摸鱼画完啦～快打开 App 试试手气，把这 $count 张图领回家！（$model）"
+        } else {
+            "⏰ 第 $round 轮整点提醒（${hText}×$round）到啦" to
+                "上次还没蹲到图？按你定的 $hText 整数倍再来喊你一声，点这里打开 App 试试，说不定刚出炉！（$count 张 · $model）"
+        }
 
         val b = NotificationCompat.Builder(c, "ikun_result")
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
-            .setContentTitle("🎨 Batch 图片可以收了")
+            .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pi)
-        nm.notify(NOTIF_ID, b.build())
+        nm.notify(NOTIF_ID + (payload.optString("jobName").hashCode() and 0x7FFF), b.build())
+    }
+
+    fun isStillScheduled(c: Context, jobName: String): Boolean {
+        val sp = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return sp.contains(jobName)
+    }
+
+    fun maxDeadline(createdAt: Long, intervalMs: Long): Long {
+        return createdAt + max(WEEK_MS, 3L * max(intervalMs, MIN_STEP_MS))
     }
 
     private fun pendingIntent(c: Context, jobName: String, payload: JSONObject): PendingIntent {
@@ -107,9 +150,20 @@ class BatchAlarmReceiver : BroadcastReceiver() {
         val raw = intent?.getStringExtra("payload") ?: return
         try {
             val p = JSONObject(raw)
+            val jobName = p.optString("jobName")
+            if (jobName.isEmpty() || !KomiBatchAlarm.isStillScheduled(c, jobName)) return
+
             KomiBatchAlarm.notifyDue(c, p)
-            // 提醒发出即清除，避免下次重启重复弹；真没收到可回 App 用「现在收」重试
-            KomiBatchAlarm.cancel(c, p.optString("jobName"))
+
+            // 没收到图的话，在「设定间隔的整数倍」自动续排下一轮提醒，直到回 App 收完取消
+            val intervalMs = p.optLong("intervalMs", 86_400_000L)
+            val createdAt = p.optLong("createdAt", System.currentTimeMillis() - intervalMs)
+            val nextDue = KomiBatchAlarm.nextMultipleDueAt(createdAt, System.currentTimeMillis(), intervalMs)
+            if (nextDue <= KomiBatchAlarm.maxDeadline(createdAt, intervalMs)) {
+                KomiBatchAlarm.schedule(c, p, nextDue)
+            } else {
+                KomiBatchAlarm.cancel(c, jobName)
+            }
         } catch (_: Exception) {
         }
     }
@@ -120,10 +174,15 @@ class BootReceiver : BroadcastReceiver() {
         if (intent?.action != Intent.ACTION_BOOT_COMPLETED) return
         val now = System.currentTimeMillis()
         for ((_, payload) in KomiBatchAlarm.pending(c)) {
+            val intervalMs = payload.optLong("intervalMs", 86_400_000L)
+            val createdAt = payload.optLong("createdAt", now - intervalMs)
             val due = payload.optLong("dueAt", 0L)
-            val at = if (due <= now) now + 60_000L else due
-            payload.put("dueAt", at)
-            KomiBatchAlarm.schedule(c, payload, at)
+            val at = if (due <= now) KomiBatchAlarm.nextMultipleDueAt(createdAt, now, intervalMs) else due
+            if (at <= KomiBatchAlarm.maxDeadline(createdAt, intervalMs)) {
+                KomiBatchAlarm.schedule(c, payload, at)
+            } else {
+                KomiBatchAlarm.cancel(c, payload.optString("jobName"))
+            }
         }
     }
 }

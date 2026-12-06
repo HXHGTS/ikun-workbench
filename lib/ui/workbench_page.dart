@@ -99,13 +99,13 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF22264F),
         title: const Text('Batch 需要后台权限', style: TextStyle(color: Colors.white)),
-        content: const Text(
-          'Batch 任务会在 24 小时后到期，届时弹通知提醒你回 App 取图：\n\n'
-          '1. 通知权限 —— 到点提醒你\n'
-          '2. 忽略电池优化 —— 否则系统休眠会推迟提醒\n\n'
-          '取图始终在 App 内走你的代理，不会在后台偷偷联网。\n'
-          '没有这些权限也能用，只是可能收不到提醒。',
-          style: TextStyle(color: Colors.white70, fontSize: 13, height: 1.5),
+        content: Text(
+          'Batch 任务会在 ${formatBatchHours(state.batchReminderHours)} 小时后响铃提醒你打开 App 试试收图（没收到会在整数倍时间再喊你）：\n\n'
+          '1. 通知权限 —— 到点弹幽默提醒\n'
+          '2. 忽略电池优化 —— 否则系统休眠会推迟闹钟\n\n'
+          '取图始终由你在 App 内走代理完成，绝不会在后台偷跑直连。\n'
+          '没有这些权限也能提交，只是可能收不到到点提醒。',
+          style: const TextStyle(color: Colors.white70, fontSize: 13, height: 1.5),
         ),
         actions: [
           TextButton(
@@ -506,22 +506,24 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
       }
     } on BatchQueuedException catch (q) {
       if (!mounted) return;
+      final hTxt = formatBatchHours(state.batchReminderHours);
       final job = await BatchCollector.enqueue(
         queued: q,
         platform: state.platform,
         cfg: state.curCfg,
         prompt: prompt,
+        reminderHours: state.batchReminderHours,
       );
       await _refreshPendingJobs();
       if (!mounted) return;
       setState(() {
         _statusErr = false;
-        _statusText = '⏳ 已排队 · ${q.count} 张 · 24h 后自动收回';
+        _statusText = '⏳ 已接单 · ${q.count} 张 · 定好 $hTxt 小时后提醒你试试收图';
       });
-      _toast('已提交 Batch 任务，24 小时后自动取图（省 50%）');
+      _toast('Batch 已提交（省 50%），$hTxt 小时后喊你回 App 试试看～');
       await NativeBridge.notifyResult(
         ok: true,
-        text: 'Batch 任务已排队：${q.count} 张 · 24 小时后自动收回',
+        text: '🎨 Batch 已排班：${q.count} 张 · 定好 $hTxt 小时后提醒你打开 App 试试（未收到会按整数倍续响）',
       );
       debugPrint('batch job queued: ${job.jobName}');
     } catch (e) {
@@ -556,7 +558,10 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
       final n = await BatchCollector.collectOneNow(job, state.curCfg.key, state.proxy);
       await _refreshPendingJobs();
       if (!mounted) return;
-      _toast(n > 0 ? '📥 收回 $n 张图' : '任务还在跑，已顺延 6 小时', isErr: n == 0);
+      _toast(
+        n > 0 ? '📥 顺利抱走 $n 张图！' : '古见还在打草稿，已顺延到下一轮整倍提醒（${_dueLabel(job.dueAt)}）',
+        isErr: n == 0,
+      );
       if (n > 0) _refreshBalance(force: true);
     } finally {
       if (mounted) setState(() => _batchJobBusy = false);

@@ -486,6 +486,77 @@ class _SettingsDialogState extends State<SettingsDialog> {
                       ],
                     ],
                   ),
+                  const Divider(height: 22, color: Colors.white12),
+                  _secLabel('Batch 异步收图提醒（0.5h ~ 72h）'),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '⏰ 每 ${formatBatchHours(widget.state.batchReminderHours)} 小时提醒一次试试收图',
+                          style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
+                        ),
+                      ),
+                      Text(
+                        '${formatBatchHours(widget.state.batchReminderHours)}h',
+                        style: const TextStyle(color: Color(0xFF9FA8FF), fontSize: 13, fontWeight: FontWeight.w700),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    '没收到图会在该时长的整数倍（×2、×3…）继续通知你回 App 试试；不会在后台偷偷自动收图。',
+                    style: TextStyle(color: Colors.white60, fontSize: 11.5, height: 1.4),
+                  ),
+                  SliderTheme(
+                    data: SliderTheme.of(context).copyWith(
+                      activeTrackColor: const Color(0xFF8A93FF),
+                      inactiveTrackColor: Colors.white12,
+                      thumbColor: Colors.white,
+                    ),
+                    child: Slider(
+                      value: sanitizeBatchHours(widget.state.batchReminderHours),
+                      min: 0.5,
+                      max: 72.0,
+                      divisions: 143,
+                      label: '${formatBatchHours(widget.state.batchReminderHours)}h',
+                      onChanged: (v) {
+                        setState(() {
+                          widget.state.batchReminderHours = sanitizeBatchHours(v);
+                        });
+                      },
+                      onChangeEnd: (_) {
+                        AppStorage.saveState(widget.state);
+                        widget.onStateChanged();
+                      },
+                    ),
+                  ),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final h in const [0.5, 1.0, 2.0, 6.0, 12.0, 24.0, 48.0, 72.0])
+                        ChoiceChip(
+                          label: Text('${formatBatchHours(h)}h'),
+                          selected: (widget.state.batchReminderHours - h).abs() < 0.01,
+                          selectedColor: const Color(0xFF8A93FF).withValues(alpha: 0.5),
+                          backgroundColor: Colors.white.withValues(alpha: 0.08),
+                          labelStyle: const TextStyle(color: Colors.white, fontSize: 11.5),
+                          side: BorderSide(
+                            color: (widget.state.batchReminderHours - h).abs() < 0.01
+                                ? Colors.white.withValues(alpha: 0.7)
+                                : Colors.white24,
+                          ),
+                          onSelected: (_) {
+                            setState(() {
+                              widget.state.batchReminderHours = h;
+                            });
+                            AppStorage.saveState(widget.state);
+                            widget.onStateChanged();
+                          },
+                        ),
+                    ],
+                  ),
                   if (Platform.isAndroid) ...[
                     const Divider(height: 22, color: Colors.white12),
                     _secLabel('生成通知与保活（Android 端）'),
