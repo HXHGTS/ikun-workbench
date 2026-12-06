@@ -159,9 +159,8 @@ class ProviderService {
           ],
         ProviderId.gemini => [
             'gemini-nano-banana-2.1',
-            'gemini-3.1-flash-image',
-            'gemini-3.1-flash-lite-image',
             'gemini-3-pro-image',
+            'gemini-3.1-flash-lite-image',
             'gemini-2.5-flash-image',
           ],
       };
@@ -846,7 +845,12 @@ class ProviderService {
           final f = await _readFileB64(rp);
           input.add({'type': 'image', 'mime_type': f.mime, 'data': f.b64});
         }
-        input.add({'type': 'text', 'text': p.prompt});
+        // 多图 = 单次请求内多图输出，不再循环发 N 次（省调用次数与费用）
+        final wantN = p.n.clamp(1, 4);
+        final textPrompt = wantN > 1
+            ? '${p.prompt}\n\n(Generate $wantN separate images. Each must be a complete, independent picture.)'
+            : p.prompt;
+        input.add({'type': 'text', 'text': textPrompt});
 
         final rf = <String, dynamic>{'type': 'image'};
         if (p.ratio.isNotEmpty && p.ratio != 'custom') rf['aspect_ratio'] = p.ratio;
@@ -860,23 +864,21 @@ class ProviderService {
           'stream': false,
         };
 
-        final rounds = p.n.clamp(1, 4);
-        for (var i = 0; i < rounds; i++) {
-          final r = await RustHttpClient.request(
-            method: 'POST',
-            url: '$base/interactions',
-            headers: _authHeaders(id, cfg.key, jsonBody: true),
-            body: jsonEncode(body),
-            proxy: proxy,
-            timeoutMs: 300000,
-          );
-          if (!r.ok) {
-            if (rawItems.isNotEmpty) break;
-            throw Exception(_fmtErr(r));
-          }
-          lastBody = r.jsonBody;
-          // 只取 model_output 步骤里的图，跳过 thought 临时图与 input 回显
-          collectInteractionImages(lastBody, rawItems);
+        final r = await RustHttpClient.request(
+          method: 'POST',
+          url: '$base/interactions',
+          headers: _authHeaders(id, cfg.key, jsonBody: true),
+          body: jsonEncode(body),
+          proxy: proxy,
+          timeoutMs: 300000,
+        );
+        if (!r.ok) throw Exception(_fmtErr(r));
+        lastBody = r.jsonBody;
+        // 只取 model_output 步骤里的图，跳过 thought 临时图与 input 回显
+        collectInteractionImages(lastBody, rawItems);
+        // 官方明确「模型不一定严格返回请求的张数」，少给不报错，如实返回实收张数
+        if (rawItems.isEmpty) {
+          throw Exception('Interactions 未返回图片，可能被安全策略拦截或模型未产出');
         }
       } else if (p.apiMode == GeminiApiMode.batch) {
         // Batch API：只提交、不轮询。任务落库后由 24h 定时任务取回。
@@ -1290,6 +1292,8 @@ class ProviderService {
     if (res.isEmpty || res == 'custom') return null;
     if (m.contains('2.5-flash-image')) return null;
     if (m.contains('flash-lite-image')) return res == '1K' ? res : null;
+    // 2.1 与 Pro 同档：512 不在其文档支持列表内，传了会 400，故不发
+    if (m.contains('nano-banana-2.1')) return res == '512' ? null : res;
     if (m.contains('3-pro-image')) return res == '512' ? null : res;
     return res;
   }

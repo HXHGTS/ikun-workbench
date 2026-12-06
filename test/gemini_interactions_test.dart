@@ -34,8 +34,9 @@ void main() {
     // pro 不支持 512
     expect(ProviderService.geminiImageSize('gemini-3-pro-image', '512'), isNull);
     expect(ProviderService.geminiImageSize('gemini-3-pro-image', '4K'), '4K');
-    // nano-banana 2.1 支持 512
-    expect(ProviderService.geminiImageSize('gemini-nano-banana-2.1', '512'), '512');
+    // nano-banana 2.1 不提供 512（避免旧存档残留档位触发 400）
+    expect(ProviderService.geminiImageSize('gemini-nano-banana-2.1', '512'), isNull);
+    expect(ProviderService.geminiImageSize('gemini-nano-banana-2.1', '2K'), '2K');
     // 空 / custom 不发送
     expect(ProviderService.geminiImageSize('gemini-nano-banana-2.1', ''), isNull);
     expect(ProviderService.geminiImageSize('gemini-nano-banana-2.1', 'custom'), isNull);
