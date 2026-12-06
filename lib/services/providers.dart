@@ -798,6 +798,10 @@ class ProviderService {
     if (p.refPaths.length > 1 && id == ProviderId.aihubmix && !p.model.toLowerCase().contains('gemini')) {
       throw Exception('AIHubMix 当前模型接口仅支持一张参考图，请只保留一张或更换模型');
     }
+    // Imagen 是 :predict 专用模型，Interactions API 不支持
+    if (p.apiMode == GeminiApiMode.interactions && p.model.toLowerCase().startsWith('imagen')) {
+      throw Exception('Imagen 不支持 Interactions API，请改用 Gemini 图像模型（如 gemini-nano-banana-2.1 / gemini-3-pro-image）');
+    }
     final base = _cleanBase(cfg.baseUrl);
     final rawItems = <({String? b64, String? url, String mime})>[];
     dynamic lastBody;
@@ -846,9 +850,8 @@ class ProviderService {
 
         final rf = <String, dynamic>{'type': 'image'};
         if (p.ratio.isNotEmpty && p.ratio != 'custom') rf['aspect_ratio'] = p.ratio;
-        if (p.res.isNotEmpty && p.res != 'custom' && !mLower.contains('2.5-flash-image')) {
-          rf['image_size'] = p.res;
-        }
+        final iSize = geminiImageSize(p.model, p.res);
+        if (iSize != null) rf['image_size'] = iSize;
         final body = <String, dynamic>{
           'model': p.model,
           'input': input,
@@ -872,15 +875,8 @@ class ProviderService {
             throw Exception(_fmtErr(r));
           }
           lastBody = r.jsonBody;
-          // 只从返回体里取图，剔除 input（避免把参考图当成结果回显）
-          if (lastBody is Map) {
-            final rest = Map.of(lastBody);
-            rest.remove('input');
-            rest.remove('inputs');
-            _collectAnyImages(rest, rawItems);
-          } else {
-            _collectAnyImages(lastBody, rawItems);
-          }
+          // 只取 model_output 步骤里的图，跳过 thought 临时图与 input 回显
+          collectInteractionImages(lastBody, rawItems);
         }
       } else if (p.apiMode == GeminiApiMode.batch) {
         // Batch API：只提交、不轮询。任务落库后由 24h 定时任务取回。
@@ -895,9 +891,8 @@ class ProviderService {
 
         final imgCfg = <String, dynamic>{};
         if (p.ratio.isNotEmpty && p.ratio != 'custom') imgCfg['aspectRatio'] = p.ratio;
-        if (p.res.isNotEmpty && p.res != 'custom' && !mLower.contains('2.5-flash-image')) {
-          imgCfg['imageSize'] = p.res;
-        }
+        final iSize = geminiImageSize(p.model, p.res);
+        if (iSize != null) imgCfg['imageSize'] = iSize;
         final genCfg = <String, dynamic>{
           'responseModalities': ['TEXT', 'IMAGE'],
           if (imgCfg.isNotEmpty) 'imageConfig': imgCfg,
@@ -949,9 +944,8 @@ class ProviderService {
 
         final imgCfg = <String, dynamic>{};
         if (p.ratio.isNotEmpty && p.ratio != 'custom') imgCfg['aspectRatio'] = p.ratio;
-        if (p.res.isNotEmpty && p.res != 'custom' && !mLower.contains('2.5-flash-image')) {
-          imgCfg['imageSize'] = p.res;
-        }
+        final iSize = geminiImageSize(p.model, p.res);
+        if (iSize != null) imgCfg['imageSize'] = iSize;
         final genCfg = <String, dynamic>{
           'responseModalities': ['TEXT', 'IMAGE'],
           if (imgCfg.isNotEmpty) 'imageConfig': imgCfg,
@@ -1283,6 +1277,51 @@ class ProviderService {
       ));
     }
     return (results: out, state: state);
+  }
+
+  /// Gemini 图像模型支持的 image_size 档位；不支持或模型无该参数时返回 null（不发送）。
+  /// 依据官方 image-generation 文档：
+  /// - gemini-2.5-flash-image：无 imageSize 参数
+  /// - gemini-3.1-flash-lite-image：仅 1K
+  /// - gemini-3-pro-image：1K/2K/4K（不含 512）
+  /// - gemini-3.1-flash-image / gemini-nano-banana-2.1：512/1K/2K/4K
+  static String? geminiImageSize(String model, String res) {
+    final m = model.toLowerCase();
+    if (res.isEmpty || res == 'custom') return null;
+    if (m.contains('2.5-flash-image')) return null;
+    if (m.contains('flash-lite-image')) return res == '1K' ? res : null;
+    if (m.contains('3-pro-image')) return res == '512' ? null : res;
+    return res;
+  }
+
+  /// 只从 Interactions 的 model_output 步骤取图，跳过 thought（思考过程生成的临时图）。
+  static void collectInteractionImages(
+    dynamic body,
+    List<({String? b64, String? url, String mime})> out,
+  ) {
+    if (body is! Map) return;
+    final steps = body['steps'];
+    if (steps is! List) {
+      // 结构异常时退回通用解析
+      _collectAnyImages(body, out);
+      return;
+    }
+    for (final s in steps) {
+      if (s is! Map || s['type'] != 'model_output') continue;
+      final content = s['content'];
+      if (content is! List) continue;
+      for (final c in content) {
+        if (c is! Map || c['type'] != 'image') continue;
+        final data = c['data'];
+        final uri = c['uri']?.toString();
+        final mime = (c['mime_type'] ?? c['mimeType'] ?? 'image/png').toString();
+        if (data is String && data.isNotEmpty) {
+          out.add((b64: data, url: null, mime: mime));
+        } else if (uri != null && uri.isNotEmpty) {
+          out.add((b64: null, url: uri, mime: mime));
+        }
+      }
+    }
   }
 
   /// 递归从任意 JSON 结构里捞出图片（兼容 inlineData / inline_data / image 三种写法）
