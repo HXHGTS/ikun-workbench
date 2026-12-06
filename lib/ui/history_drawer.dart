@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../core/models.dart';
 import '../core/storage.dart';
 import 'glass_widgets.dart';
@@ -17,11 +18,15 @@ class HistoryDrawer extends StatefulWidget {
   });
 
   @override
-  State<HistoryDrawer> createState() => _HistoryDrawerState();
+  State<HistoryDrawer> createState() => HistoryDrawerState();
 }
 
-class _HistoryDrawerState extends State<HistoryDrawer> {
+enum _HistTab { generated, submitted }
+
+class HistoryDrawerState extends State<HistoryDrawer> {
   List<HistoryRecord> _list = [];
+  List<BatchJob> _jobs = [];
+  _HistTab _tab = _HistTab.generated;
   bool _loading = true;
   bool _selMode = false;
   bool _batchBusy = false;
@@ -33,13 +38,18 @@ class _HistoryDrawerState extends State<HistoryDrawer> {
     _reload();
   }
 
+  /// 供外部（打开抽屉时）强制刷新。
+  Future<void> reload() => _reload();
+
   Future<void> _reload() async {
     setState(() => _loading = true);
     try {
       final rows = await AppStorage.listHistory();
+      final jobs = await AppStorage.allBatchJobs();
       if (!mounted) return;
       setState(() {
         _list = rows;
+        _jobs = jobs;
         _loading = false;
       });
     } catch (e) {
@@ -117,6 +127,152 @@ class _HistoryDrawerState extends State<HistoryDrawer> {
     }
   }
 
+  static String _fmtTs(int ms) {
+    if (ms <= 0) return '-';
+    final d = DateTime.fromMillisecondsSinceEpoch(ms);
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${d.year}-${two(d.month)}-${two(d.day)} ${two(d.hour)}:${two(d.minute)}';
+  }
+
+  ({String label, Color color}) _stateStyle(String st) => switch (st) {
+        'done' => (label: '已收图', color: const Color(0xFF5DD6A2)),
+        'failed' => (label: '失败', color: const Color(0xFFFF8A9E)),
+        _ => (label: '待收图', color: const Color(0xFFFFC46B)),
+      };
+
+  Future<void> _deleteJob(BatchJob job) async {
+    if (job.id == null) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1F2348),
+        title: const Text('删除这条提交记录', style: TextStyle(color: Colors.white)),
+        content: const Text('仅删除本地记录，不会取消或影响服务端任务。', style: TextStyle(color: Colors.white70)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('删除', style: TextStyle(color: Color(0xFFFF8A9E))),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await AppStorage.deleteBatchJob(job.id!);
+    await _reload();
+    widget.onToast('提交记录已删除');
+  }
+
+  Widget _buildJobList() {
+    if (_loading) {
+      return const Center(child: CircularProgressIndicator(color: Color(0xFF8A93FF)));
+    }
+    if (_jobs.isEmpty) {
+      return Center(
+        child: Text(
+          '还没有异步提交记录',
+          style: TextStyle(color: Colors.white.withValues(alpha: 0.5)),
+        ),
+      );
+    }
+    return ListView.separated(
+      padding: EdgeInsets.zero,
+      itemCount: _jobs.length,
+      separatorBuilder: (_, __) => const SizedBox(height: 8),
+      itemBuilder: (_, i) {
+        final job = _jobs[i];
+        final st = _stateStyle(job.state);
+        return Container(
+          padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            color: Colors.white.withValues(alpha: 0.07),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(6),
+                      color: st.color.withValues(alpha: 0.18),
+                      border: Border.all(color: st.color.withValues(alpha: 0.55)),
+                    ),
+                    child: Text(st.label, style: TextStyle(color: st.color, fontSize: 10.5, fontWeight: FontWeight.w600)),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      '${job.model} · ${job.count} 张',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: () => _deleteJob(job),
+                    child: Padding(
+                      padding: const EdgeInsets.all(4),
+                      child: Icon(Icons.close, size: 14, color: Colors.white.withValues(alpha: 0.45)),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              GestureDetector(
+                onTap: () async {
+                  await Clipboard.setData(ClipboardData(text: job.jobName));
+                  widget.onToast('任务名已复制：${job.jobName}');
+                },
+                child: Row(
+                  children: [
+                    Icon(Icons.copy_rounded, size: 11, color: Colors.white.withValues(alpha: 0.5)),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        job.jobName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: Colors.white.withValues(alpha: 0.72), fontSize: 11, fontFamily: 'monospace'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '提交 ${_fmtTs(job.createdAt)}'
+                '${job.state == 'pending' ? ' · 下次提醒 ${_fmtTs(job.dueAt)}' : ''}',
+                style: TextStyle(color: Colors.white.withValues(alpha: 0.55), fontSize: 11),
+              ),
+              if (job.error.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  job.error,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Color(0xFFFF9DB0), fontSize: 10.5),
+                ),
+              ],
+              if (job.prompt.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  job.prompt,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: Colors.white.withValues(alpha: 0.45), fontSize: 10.5),
+                ),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.of(context).size.width;
@@ -132,11 +288,11 @@ class _HistoryDrawerState extends State<HistoryDrawer> {
               Row(
                 children: [
                   const Text(
-                    '🕘 生成历史',
+                    '🕘 历史',
                     style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700),
                   ),
                   const Spacer(),
-                  if (!_selMode) ...[
+                  if (!_selMode && _tab == _HistTab.generated) ...[
                     GlassButton(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                       onTap: () => setState(() {
@@ -161,7 +317,7 @@ class _HistoryDrawerState extends State<HistoryDrawer> {
                   ),
                 ],
               ),
-              if (_selMode) ...[
+              if (_selMode && _tab == _HistTab.generated) ...[
                 const SizedBox(height: 10),
                 Wrap(
                   spacing: 6,
@@ -201,11 +357,29 @@ class _HistoryDrawerState extends State<HistoryDrawer> {
                 ),
               ],
               const SizedBox(height: 8),
+              GlassSegment<_HistTab>(
+                selected: _tab,
+                items: const [
+                  (value: _HistTab.generated, label: '生成历史'),
+                  (value: _HistTab.submitted, label: '提交历史'),
+                ],
+                onChanged: (t) => setState(() {
+                  _tab = t;
+                  _selMode = false;
+                  _selIds.clear();
+                }),
+              ),
+              const SizedBox(height: 8),
               Text(
-                '原生 SQLite 索引 + 本地原文件直存（最多 ${AppStorage.maxHistory} 条）。点右下角 ⬇ 可直接保存到系统相册。',
+                _tab == _HistTab.generated
+                    ? '原生 SQLite 索引 + 本地原文件直存（最多 ${AppStorage.maxHistory} 条）。点右下角 ⬇ 可直接保存到系统相册。'
+                    : 'Batch 异步任务提交记录（含排队中 / 已收图 / 失败），保留任务名便于随时回查。',
                 style: TextStyle(color: Colors.white.withValues(alpha: 0.62), fontSize: 11.5),
               ),
               const SizedBox(height: 10),
+              if (_tab == _HistTab.submitted)
+                Expanded(child: _buildJobList())
+              else
               Expanded(
                 child: _loading
                     ? const Center(child: CircularProgressIndicator(color: Color(0xFF8A93FF)))

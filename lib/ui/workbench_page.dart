@@ -24,6 +24,7 @@ class WorkbenchPage extends StatefulWidget {
 
 class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserver {
   final _scaffoldKey = GlobalKey<ScaffoldState>();
+  final _histKey = GlobalKey<HistoryDrawerState>();
   late WorkbenchState state;
 
   final _keyCtrl = TextEditingController();
@@ -633,6 +634,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
         key: _scaffoldKey,
         backgroundColor: const Color(0xFF191B3A),
         endDrawer: HistoryDrawer(
+          key: _histKey,
           onToast: _toast,
           onSaveToAlbum: _saveToAlbum,
           onLoadToGallery: (rec) async {
@@ -684,7 +686,10 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
                                 Expanded(
                                   child: GlassButton(
                                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                                    onTap: () => _scaffoldKey.currentState?.openEndDrawer(),
+                                    onTap: () {
+                                      _scaffoldKey.currentState?.openEndDrawer();
+                                      _histKey.currentState?.reload();
+                                    },
                                     child: const Center(child: Text('🕘 历史')),
                                   ),
                                 ),

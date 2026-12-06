@@ -173,6 +173,12 @@ class AppStorage {
     return rows.map(BatchJob.fromDbMap).toList();
   }
 
+  /// 全部提交任务（含 pending / done / failed），按创建时间倒序。
+  static Future<List<BatchJob>> allBatchJobs() async {
+    final rows = await _db!.query('batch_jobs', orderBy: 'created_at DESC, id DESC');
+    return rows.map(BatchJob.fromDbMap).toList();
+  }
+
   static Future<void> updateBatchJob(BatchJob job) async {
     if (job.id == null) return;
     await _db!.update('batch_jobs', job.toDbMap(), where: 'id = ?', whereArgs: [job.id]);
