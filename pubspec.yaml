@@ -1,7 +1,7 @@
 name: ikun_workbench
 description: "ikun新媒体制作中心 · AI 图像/视频生成原生工作台 (Flutter + Rust)"
 publish_to: "none"
-version: 2.0.53+63
+version: 2.0.54+64
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
