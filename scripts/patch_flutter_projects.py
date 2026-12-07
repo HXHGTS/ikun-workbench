@@ -163,24 +163,51 @@ def patch_windows():
         print("Windows icon restored [OK]")
 
     # 2. 窗口标题 & 元信息
+    #    坑：CI 的 windows-latest 是英文系统（CP1252），MSVC 读到「无 BOM 的 UTF-8
+    #    源文件」时按本地代码页逐字节解析，`L"新媒体制作中心"` 会被解释成
+    #    `L"æ–°åª'ä½"åˆ¶ä½œä¸­å¿ƒ"`，窗口标题栏就是这堆乱码。
+    #    修法：以 UTF-8 **with BOM** 读写，MSVC 见到 EF BB BF 就强制按 UTF-8 解析。
     main_cpp = win_dir / "runner" / "main.cpp"
     if main_cpp.exists():
-        s = main_cpp.read_text(encoding="utf-8")
+        s = main_cpp.read_text(encoding="utf-8-sig")
+        already = "L\"ikun新媒体制作中心\"" in s
         s = s.replace('L"ikun_workbench"', 'L"ikun新媒体制作中心"')
-        main_cpp.write_text(s, encoding="utf-8")
+        # 无论是否改动都带 BOM 写回：BOM 是 MSVC 按 UTF-8 解析的唯一依据
+        main_cpp.write_text(s, encoding="utf-8-sig")
+        print(
+            "Windows window title "
+            + ("verified (already injected)" if already else "injected")
+            + " [UTF-8 BOM]"
+        )
 
     rc_file = win_dir / "runner" / "Runner.rc"
     if rc_file.exists():
-        s = rc_file.read_text(encoding="utf-8", errors="ignore")
+        s = rc_file.read_text(encoding="utf-8-sig", errors="ignore")
+        already = "新媒体制作中心" in s
         if "code_page(65001)" not in s:
             s = "#pragma code_page(65001)\n" + s
         s = s.replace('"ikun_workbench"', '"ikun新媒体制作中心"')
-        rc_file.write_text(s, encoding="utf-8")
+        rc_file.write_text(s, encoding="utf-8-sig")
+        print(
+            "Windows RC strings "
+            + ("verified (already injected)" if already else "injected")
+            + " [UTF-8 BOM]"
+        )
 
-    # 3. CMakeLists.txt 打包 rust_core ikun_core.dll
+    # 3. CMakeLists.txt：MSVC 强制 UTF-8 + 打包 rust_core ikun_core.dll
     cmake_path = win_dir / "CMakeLists.txt"
     if cmake_path.exists():
         c = cmake_path.read_text(encoding="utf-8")
+        # 与 BOM 双保险：显式告诉 MSVC 所有源文件按 UTF-8 解析，
+        # 覆盖将来可能新增的其它含中文源文件，不依赖文件是否带 BOM。
+        cmake_anchor = "target_compile_features(${TARGET} PUBLIC cxx_std_17)"
+        if "/utf-8" not in c and cmake_anchor in c:
+            c = c.replace(
+                cmake_anchor,
+                cmake_anchor + "\n  target_compile_options(${TARGET} PRIVATE /utf-8)",
+                1,
+            )
+            print("Windows CMakeLists.txt MSVC /utf-8 flag injected [OK]")
         dll_block = """
 # Bundle Rust native HTTP/Proxy core DLL
 set(IKUN_CORE_DLL "${CMAKE_CURRENT_SOURCE_DIR}/../rust_core/target/x86_64-pc-windows-msvc/release/ikun_core.dll")
