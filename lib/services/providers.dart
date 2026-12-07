@@ -841,17 +841,16 @@ class ProviderService {
         }
       } else if (p.apiMode == GeminiApiMode.interactions) {
         // Interactions API（官方新接口，同步返回）
+        //
+        // 官方明确：单次调用只返回 1 张图，没有 candidate_count / number_of_images
+        // 参数（那是 Imagen :predict 的能力）。要 N 张必须发 N 次请求，
+        // 在 prompt 里写「Generate N images」只会拿到 1 张，钱却照付。
         final input = <Map<String, dynamic>>[];
         for (final rp in p.refPaths) {
           final f = await _readFileB64(rp);
           input.add({'type': 'image', 'mime_type': f.mime, 'data': f.b64});
         }
-        // 多图 = 单次请求内多图输出，不再循环发 N 次（省调用次数与费用）
-        final wantN = p.n.clamp(1, 4);
-        final textPrompt = wantN > 1
-            ? '${p.prompt}\n\n(Generate $wantN separate images. Each must be a complete, independent picture.)'
-            : p.prompt;
-        input.add({'type': 'text', 'text': textPrompt});
+        input.add({'type': 'text', 'text': p.prompt});
 
         final rf = <String, dynamic>{'type': 'image'};
         if (p.ratio.isNotEmpty && p.ratio != 'custom') rf['aspect_ratio'] = p.ratio;
@@ -865,19 +864,29 @@ class ProviderService {
           'stream': false,
         };
 
-        final r = await RustHttpClient.request(
-          method: 'POST',
-          url: '$base/interactions',
-          headers: _authHeaders(id, cfg.key, jsonBody: true),
-          body: jsonEncode(body),
-          proxy: proxy,
-          timeoutMs: 300000,
-        );
-        if (!r.ok) throw Exception(_fmtErr(r));
-        lastBody = r.jsonBody;
-        // 只取 model_output 步骤里的图，跳过 thought 临时图与 input 回显
-        collectInteractionImages(lastBody, rawItems);
-        // 官方明确「模型不一定严格返回请求的张数」，少给不报错，如实返回实收张数
+        final rounds = p.n.clamp(1, 4);
+        for (var i = 0; i < rounds; i++) {
+          final r = await RustHttpClient.request(
+            method: 'POST',
+            url: '$base/interactions',
+            headers: _authHeaders(id, cfg.key, jsonBody: true),
+            body: jsonEncode(body),
+            proxy: proxy,
+            timeoutMs: 300000,
+          );
+          if (!r.ok) {
+            // 已经到手的不浪费；一张都没有才算失败
+            if (rawItems.isNotEmpty) break;
+            throw Exception(_fmtErr(r));
+          }
+          lastBody = r.jsonBody;
+          // 只取 model_output 步骤里的图，跳过 thought 临时图与 input 回显
+          final one = <({String? b64, String? url, String mime})>[];
+          collectInteractionImages(lastBody, one);
+          // 万一官方单次给了多张，本轮也只取第一张：
+          // 保证「请求 N 次 = N 张」不会因为服务端行为而超额计费
+          if (one.isNotEmpty) rawItems.add(one.first);
+        }
         if (rawItems.isEmpty) {
           throw Exception('Interactions 未返回图片，可能被安全策略拦截或模型未产出');
         }
