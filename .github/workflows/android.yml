@@ -3,9 +3,19 @@ name: Build Flutter + Rust
 on:
   # 只允许手动触发（GitHub Actions 页面或 gh workflow run），push 不再自动构建
   workflow_dispatch:
+    inputs:
+      app_version:
+        description: '指定版本 X.Y.Z（留空=读仓库 pubspec.yaml，自动跳过已发布 tag）'
+        required: false
+        default: ''
 
 permissions:
   contents: write
+
+# 同一时间只允许一个发布流程，避免两次手动触发抢同一个版本号
+concurrency:
+  group: release-main
+  cancel-in-progress: false
 
 jobs:
   version:
@@ -15,28 +25,63 @@ jobs:
       build_number: ${{ steps.calc.outputs.build_number }}
       release_tag: ${{ steps.calc.outputs.release_tag }}
     steps:
-      - name: Compute next version from GitHub Releases
+      - uses: actions/checkout@v4
+
+      - name: Resolve version (repo pubspec is the single source of truth)
         id: calc
         env:
           GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ github.event.inputs.app_version }}
         run: |
           set -euo pipefail
-          LATEST_TAG=$(
-            gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-              | jq -r 'add | [.[] | select(.draft == false) | .tag_name | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))] | sort_by(ltrimstr("v") | split(".") | map(tonumber)) | last // "v2.0.0"'
-          )
-          echo "Latest published release tag: $LATEST_TAG"
-          VER_NO_V="${LATEST_TAG#v}"
-          IFS='.' read -r MAJOR MINOR PATCH <<< "$VER_NO_V"
-          if (( MAJOR < 2 )); then
-            MAJOR=2
-            MINOR=0
+
+          # tag 已存在（含 release 已删但 tag 残留）即视为已发布
+          is_released() {
+            if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/v$1" >/dev/null 2>&1; then
+              return 0
+            fi
+            if git ls-remote --tags origin "refs/tags/v$1" | grep -q .; then
+              return 0
+            fi
+            return 1
+          }
+
+          MANUAL=0
+          if [[ -n "${INPUT_VERSION//[[:space:]]/}" ]]; then
+            MANUAL=1
+            V="${INPUT_VERSION//[[:space:]]/}"
+            V="${V#v}"
+          else
+            RAW=$(grep -m1 -E '^version:' pubspec.yaml | sed -E 's/^version:[[:space:]]*//')
+            V="${RAW%%+*}"
+            echo "pubspec.yaml version: $RAW"
           fi
-          NEXT_PATCH=$((PATCH + 1))
-          APP_VERSION="${MAJOR}.${MINOR}.${NEXT_PATCH}"
-          BUILD_NUMBER=$((NEXT_PATCH + 10))
+
+          if ! [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: 版本号必须是 X.Y.Z 形式，当前：$V"
+            exit 1
+          fi
+
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$V"
+
+          # 自愈：若该版本已发布（上次回写失败等），顺延到第一个未发布的 patch
+          if (( MANUAL == 0 )); then
+            for _ in $(seq 1 100); do
+              if is_released "${MAJOR}.${MINOR}.${PATCH}"; then
+                echo "v${MAJOR}.${MINOR}.${PATCH} 已存在，顺延"
+                PATCH=$((PATCH + 1))
+              else
+                break
+              fi
+            done
+          elif is_released "${MAJOR}.${MINOR}.${PATCH}"; then
+            echo "提示：手动指定 v${MAJOR}.${MINOR}.${PATCH} 已存在，将覆盖其 Release 资产"
+          fi
+
+          APP_VERSION="${MAJOR}.${MINOR}.${PATCH}"
+          BUILD_NUMBER=$((PATCH + 10))
           RELEASE_TAG="v${APP_VERSION}"
-          echo "Resolved next version: ${APP_VERSION}+${BUILD_NUMBER} (${RELEASE_TAG})"
+          echo "Resolved version: ${APP_VERSION}+${BUILD_NUMBER} (${RELEASE_TAG})"
           {
             echo "app_version=${APP_VERSION}"
             echo "build_number=${BUILD_NUMBER}"
@@ -232,8 +277,58 @@ jobs:
               --notes "Flutter 全原生 UI（零 WebView / 零 CORS）+ Rust reqwest 原生网络与 SOCKS5/HTTP 代理核心"
           fi
 
+  # 发布成功后把「下一个待发布版本」写回仓库，消除源码版本与已发布版本长期漂移
+  writeback:
+    needs: [version, release]
+    if: ${{ github.ref == 'refs/heads/main' && needs.release.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ github.token }}
+
+      - name: Bump version in source and push back
+        env:
+          RELEASED: ${{ needs.version.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          git config user.name "ikun-version-bot"
+          git config user.email "38959826+HXHGTS@users.noreply.github.com"
+
+          for i in 1 2 3 4 5; do
+            git pull --rebase --autostash origin main || git rebase --abort || true
+
+            OUT=$(python3 scripts/bump_version.py "$RELEASED")
+            echo "$OUT"
+            if [[ "$OUT" == *"跳过"* ]]; then
+              echo "回写已完成，无需再提交"
+              exit 0
+            fi
+
+            git add pubspec.yaml rust_core/Cargo.toml lib/core/app_version.dart
+            if git diff --cached --quiet; then
+              echo "无变更可提交"
+              exit 0
+            fi
+
+            NEXT=$(grep -m1 -E '^version:' pubspec.yaml | sed -E 's/^version:[[:space:]]*//')
+            git commit -m "chore(version): 发布 v${RELEASED} 后回写下一版本 ${NEXT}"
+
+            if git push origin HEAD:main; then
+              echo "已回写并推送：${NEXT}"
+              exit 0
+            fi
+            echo "第 $i 次 push 失败，重新同步后重试"
+            sleep $((i * 5))
+          done
+
+          echo "ERROR: 回写推送连续失败，请手动同步版本号"
+          exit 1
+
   cleanup:
-    needs: release
+    needs: [release, writeback]
     if: ${{ always() && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     permissions:
