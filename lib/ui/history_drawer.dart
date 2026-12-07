@@ -160,18 +160,20 @@ class HistoryDrawerState extends State<HistoryDrawer> {
     setState(() => _jobBusy.add(id));
     try {
       final n = await cb(job);
+      await _reload(silent: true);
       if (!mounted) return;
+      // 用重载后的最新记录判断该说什么，避免拿旧快照报错/报喜
+      final fresh = _jobs.firstWhere((j) => j.id == id, orElse: () => job);
       if (n > 0) {
         widget.onToast('📥 已收回 $n 张图，已入库生成历史');
-      } else if (job.state == 'failed') {
+      } else if (fresh.state == 'failed' || fresh.error.isNotEmpty) {
         widget.onToast(
-          '收图失败：${job.error.isEmpty ? '服务端任务未返回图片' : job.error}',
+          '收图失败：${fresh.error.isEmpty ? '服务端任务未返回图片' : fresh.error}',
           isErr: true,
         );
       } else {
-        widget.onToast('古见还在打草稿，已顺延到下一轮整倍提醒（${_fmtTs(job.dueAt)}）');
+        widget.onToast('古见还在打草稿，已顺延到下一轮整倍提醒（${_fmtTs(fresh.dueAt)}）');
       }
-      await _reload(silent: true);
     } catch (e) {
       if (mounted) widget.onToast('收图失败：$e', isErr: true);
     } finally {

@@ -75,7 +75,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
   Future<void> _collectDueJobs() async {
     try {
       final n = await BatchCollector.collectAll(
-        cfgOf: () => state.curCfg,
+        platforms: state.platforms,
         proxy: state.proxy,
       );
       await _refreshPendingJobs();
@@ -569,7 +569,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
   Future<void> _collectOneJob(BatchJob job) async {
     setState(() => _batchJobBusy = true);
     try {
-      final n = await BatchCollector.collectOneNow(job, state.curCfg.key, state.proxy);
+      final n = await BatchCollector.collectOneNow(job, state.platforms, state.proxy);
       await _refreshPendingJobs();
       if (!mounted) return;
       _toast(
@@ -577,6 +577,10 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
         isErr: n == 0,
       );
       if (n > 0) _refreshBalance(force: true);
+    } on BatchKeyMissingException catch (e) {
+      if (mounted) _toast('$e', isErr: true);
+    } catch (e) {
+      if (mounted) _toast('收图失败：$e', isErr: true);
     } finally {
       if (mounted) setState(() => _batchJobBusy = false);
     }
@@ -638,13 +642,9 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
           onToast: _toast,
           onSaveToAlbum: _saveToAlbum,
           onCollectNow: (job) async {
-            // Batch 只走 Gemini 官方接口，key 固定取 Gemini 平台的配置，
-            // 避免用户切到别的平台后点收图用错 Key。
-            final key = state.platforms[ProviderId.gemini]?.key ?? '';
-            if (key.isEmpty) {
-              throw Exception('未填写 Gemini 官方 Key，无法收图');
-            }
-            final n = await BatchCollector.collectOneNow(job, key, state.proxy);
+            // Batch 只走 Gemini 官方接口，Key 由 BatchCollector 统一取 Gemini 平台配置，
+            // 与当前选中的平台无关；Key 为空时 collector 直接抛异常，不发请求。
+            final n = await BatchCollector.collectOneNow(job, state.platforms, state.proxy);
             await _refreshPendingJobs();
             if (n > 0) _refreshBalance(force: true);
             return n;

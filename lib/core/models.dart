@@ -24,6 +24,11 @@ enum ProviderId {
   }
 }
 
+/// Gemini 官方 API 根地址：Batch 提交与收图**强制**用它，
+/// 不读取用户本地配置的 baseUrl（避免「任务交给反代、结果回官方查」的错配）。
+const String kGeminiOfficialBase =
+    'https://generativelanguage.googleapis.com/v1beta';
+
 enum TaskKind { image, video }
 
 enum PromptLang {
@@ -346,7 +351,7 @@ class WorkbenchState {
         ),
         ProviderId.gemini: ProviderConfig(
           key: '',
-          baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+          baseUrl: kGeminiOfficialBase,
           imgModel: 'gemini-nano-banana-2.1',
           vidModel: 'gemini-omni-1.2-flash',
           chatModel: 'gemini-3.8-flash',

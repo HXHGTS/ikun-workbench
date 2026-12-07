@@ -1,7 +1,10 @@
+import '../core/batch_policy.dart';
 import '../core/models.dart';
 import '../core/rust_bridge.dart';
 import '../core/storage.dart';
 import 'providers.dart';
+
+export '../core/batch_policy.dart' show BatchKeyMissingException, BatchPolicy;
 
 /// Batch 异步任务的排期与收取。
 ///
@@ -9,8 +12,22 @@ import 'providers.dart';
 /// - 原生侧只负责按「设定间隔的整数倍」到点弹幽默提醒，绝不联网、不写「自动收图」；
 /// - 真正的取图发生在 App 内，复用用户配置的代理；
 /// - 全程不轮询，每次只发一次 GET。
+///
+/// 口径铁律（唯一事实源见 [BatchPolicy]）：
+/// - Batch 只走 Gemini 官方接口，提交与收图**一律**用 [BatchPolicy.geminiBase]；
+/// - API Key **一律**取 [BatchPolicy.geminiKeyOf]，切平台后点收图不会用错 Key。
 class BatchCollector {
   static const int minIntervalMs = 30 * 60 * 1000; // 0.5h
+
+  /// Batch 提交与收图共用的官方根地址（转发自 [BatchPolicy]，保留旧调用点兼容）。
+  static const String geminiBase = BatchPolicy.geminiBase;
+
+  /// 唯一的 Key 取值入口（转发自 [BatchPolicy]）。
+  static String geminiKeyOf(Map<ProviderId, ProviderConfig> platforms) =>
+      BatchPolicy.geminiKeyOf(platforms);
+
+  /// 凭据类错误判定（转发自 [BatchPolicy]）。
+  static bool isCredentialError(String msg) => BatchPolicy.isCredentialError(msg);
 
   /// 根据用户设置的小时数（0.5 ~ 72）换算毫秒间隔。
   static int intervalMsFromHours(double hours) =>
@@ -71,23 +88,34 @@ class BatchCollector {
   }
 
   /// App 启动 / 回到前台时调用：收本地已到期的任务（走用户代理）。
+  ///
+  /// 只认 Gemini 官方 Key；Key 缺失时整体跳过，不发半截请求、不误判 failed。
   static Future<int> collectAll({
-    required ProviderConfig Function() cfgOf,
+    required Map<ProviderId, ProviderConfig> platforms,
     required ProxySettings proxy,
   }) async {
+    final key = BatchPolicy.geminiKeyOf(platforms);
+    if (key.isEmpty) return 0; // 没 Key 就不发请求，任务保持 pending 等提醒
     final due = await AppStorage.pendingBatchJobs();
     final now = DateTime.now().millisecondsSinceEpoch;
     var imported = 0;
     for (final job in due) {
       if (job.dueAt > now) continue;
-      imported += await _collectOne(job, cfgOf().key, proxy);
+      imported += await _collectOne(job, key, proxy);
     }
     return imported;
   }
 
-  /// 立刻尝试收取（用户手动点「现在收」），不看 dueAt。
-  static Future<int> collectOneNow(BatchJob job, String apiKey, ProxySettings proxy) =>
-      _collectOne(job, apiKey, proxy);
+  /// 立刻尝试收取（用户手动点「立即收图」），不看 dueAt；一律用 Gemini 官方 Key。
+  static Future<int> collectOneNow(
+    BatchJob job,
+    Map<ProviderId, ProviderConfig> platforms,
+    ProxySettings proxy,
+  ) {
+    final key = BatchPolicy.geminiKeyOf(platforms);
+    if (key.isEmpty) throw BatchKeyMissingException();
+    return _collectOne(job, key, proxy);
+  }
 
   /// 同一 jobName 正在收取时的去重标记：
   /// 防止「回前台自动收」与「提交历史里点立即收图」并发，导致同一批图重复入库。
@@ -102,10 +130,24 @@ class BatchCollector {
     }
   }
 
-  static Future<int> _collectOneUnlocked(BatchJob job, String apiKey, ProxySettings proxy) async {
+  /// 把任务的提醒顺延到下一个整数倍并重新排闹钟。
+  static Future<void> _reschedule(BatchJob job) async {
+    job.dueAt = nextDueAt(
+      createdAt: job.createdAt,
+      now: DateTime.now().millisecondsSinceEpoch,
+      intervalMs: job.intervalMs,
+    );
+    await AppStorage.updateBatchJob(job);
+    try {
+      await NativeBridge.scheduleBatchAlarm(job);
+    } catch (_) {}
+  }
+
+  static Future<int> _collectOneUnlocked(
+      BatchJob job, String apiKey, ProxySettings proxy) async {
     final cfg = ProviderConfig(
       key: apiKey,
-      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+      baseUrl: BatchPolicy.geminiBase,
       imgModel: job.model,
       vidModel: '',
       chatModel: '',
@@ -118,16 +160,7 @@ class BatchCollector {
       );
       if (res == null) {
         // 服务端还在跑：顺延到下一个整数倍提醒点（绝不轮询）
-        final now = DateTime.now().millisecondsSinceEpoch;
-        job.dueAt = nextDueAt(
-          createdAt: job.createdAt,
-          now: now,
-          intervalMs: job.intervalMs,
-        );
-        await AppStorage.updateBatchJob(job);
-        try {
-          await NativeBridge.scheduleBatchAlarm(job);
-        } catch (_) {}
+        await _reschedule(job);
         return 0;
       }
       if (res.results.isEmpty) {
@@ -150,27 +183,22 @@ class BatchCollector {
       );
       return res.results.length;
     } catch (e) {
-      // 网络/代理失败不判死刑：顺延到下一个整数倍提醒点，等用户开好代理再试
       final msg = e.toString();
-      final isNetwork = msg.contains('Socket') ||
-          msg.contains('proxy') ||
-          msg.contains('timeout') ||
-          msg.contains('连接') ||
-          msg.contains('Connection');
-      if (isNetwork) {
-        final now = DateTime.now().millisecondsSinceEpoch;
-        job.dueAt = nextDueAt(
-          createdAt: job.createdAt,
-          now: now,
-          intervalMs: job.intervalMs,
-        );
-        job.error = msg;
-        await AppStorage.updateBatchJob(job);
-        try {
-          await NativeBridge.scheduleBatchAlarm(job);
-        } catch (_) {}
+      // ① 凭据类：Key 与官方端点不匹配。**不落 failed**（否则 pendingBatchJobs
+      //    再也捞不到它，等于静默判死），只记错误并顺延提醒：存好 Key 下一轮自动收。
+      if (BatchPolicy.isCredentialError(msg)) {
+        job.error = 'Gemini 官方 Key 无效或无权限：$msg';
+        await _reschedule(job);
+        await NativeBridge.notifyResult(ok: false, text: 'Batch 收取失败（Key 问题）：$msg');
         return 0;
       }
+      // ② 网络/代理失败也不判死刑：顺延到下一个整数倍提醒点，等用户开好代理再试
+      if (BatchPolicy.isNetworkError(msg)) {
+        job.error = msg;
+        await _reschedule(job);
+        return 0;
+      }
+      // ③ 其余（任务本身失败/过期等）：落 failed 并撤掉提醒
       job.state = 'failed';
       job.error = msg;
       await AppStorage.updateBatchJob(job);

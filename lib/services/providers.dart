@@ -882,6 +882,10 @@ class ProviderService {
         }
       } else if (p.apiMode == GeminiApiMode.batch) {
         // Batch API：只提交、不轮询。任务落库后由 24h 定时任务取回。
+        // 口径铁律：Batch 只走 Gemini 官方接口，端点写死，不读本地 baseUrl。
+        if (cfg.key.trim().isEmpty) {
+          throw Exception('未填写 Gemini 官方 Key，无法提交 Batch 任务');
+        }
         final parts = <Map<String, dynamic>>[];
         for (final rp in p.refPaths) {
           final f = await _readFileB64(rp);
@@ -922,7 +926,7 @@ class ProviderService {
 
         final r = await RustHttpClient.request(
           method: 'POST',
-          url: '$base/models/${p.model}:batchGenerateContent',
+          url: '$kGeminiOfficialBase/models/${p.model}:batchGenerateContent',
           headers: _authHeaders(id, cfg.key, jsonBody: true),
           body: jsonEncode(body),
           proxy: proxy,
@@ -1215,15 +1219,17 @@ class ProviderService {
 
   /// 单次查询 Batch 任务并把图片落盘（不轮询，调用一次即返回）。
   /// 返回 null 表示任务尚未完成；抛异常表示任务失败。
+  ///
+  /// 端点写死 [kGeminiOfficialBase]：Batch 任务名只对官方有效，
+  /// 不跟随 cfg.baseUrl，避免「提交走反代、收图回官方」的错配。
   static Future<({List<MediaResult> results, String state})?> fetchBatchResultOnce({
     required ProviderConfig cfg,
     required ProxySettings proxy,
     required BatchJob job,
   }) async {
-    final base = _cleanBase(cfg.baseUrl);
     final r = await RustHttpClient.request(
       method: 'GET',
-      url: '$base/${job.jobName}',
+      url: '$kGeminiOfficialBase/${job.jobName}',
       headers: _authHeaders(ProviderId.gemini, cfg.key),
       proxy: proxy,
       timeoutMs: 60000,
