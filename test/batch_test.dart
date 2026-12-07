@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ikun_workbench/core/batch_policy.dart';
+import 'package:ikun_workbench/core/batch_response.dart';
 import 'package:ikun_workbench/core/models.dart';
 import 'package:ikun_workbench/services/batch.dart';
 
@@ -98,5 +99,56 @@ void main() {
       ),
       isFalse,
     );
+  });
+
+  test('Batch 解析：BATCH_STATE 前缀 + 双嵌套 inlinedResponses', () {
+    // 官方 v1beta REST 实测形状：state 在 metadata，且是 BATCH_STATE_* 前缀
+    final body = jsonDecode('''
+    {"name":"batches/abc","done":true,
+     "metadata":{"state":"BATCH_STATE_SUCCEEDED","output":{"inlinedResponses":{
+       "inlinedResponses":[{"response":{"candidates":[{"content":{"parts":[
+         {"inlineData":{"mimeType":"image/png","data":"QUJD"}}]}}]}}]}}},
+     "response":{"inlinedResponses":{"inlinedResponses":[
+       {"response":{"candidates":[{"content":{"parts":[
+         {"inlineData":{"mimeType":"image/png","data":"QUJD"}}]}}]}}]}}}
+    ''');
+    final r = BatchResponseParser.parse(body);
+    expect(r.state, 'JOB_STATE_SUCCEEDED');
+    expect(r.isSucceeded, isTrue);
+    expect(r.isTerminal, isTrue);
+    // response 与 metadata.output 是同一份数据，不能重复计数
+    expect(r.images.length, 1);
+    expect(r.images.first.b64, 'QUJD');
+  });
+
+  test('Batch 解析：BATCH_STATE_FAILED 不再被当成“还在跑”', () {
+    final r = BatchResponseParser.parse(jsonDecode(
+        '{"metadata":{"state":"BATCH_STATE_FAILED"}}'));
+    expect(r.isFailed, isTrue);
+    expect(r.isTerminal, isTrue);
+    expect(r.isSucceeded, isFalse);
+  });
+
+  test('Batch 解析：思图与非图片 part 必须排除', () {
+    final r = BatchResponseParser.parse(jsonDecode('''
+    {"metadata":{"state":"BATCH_STATE_SUCCEEDED"},"response":{"inlinedResponses":{
+      "inlinedResponses":[{"response":{"candidates":[{"content":{"parts":[
+        {"thought":true,"inlineData":{"mimeType":"image/png","data":"VEhPVUdIVF9GQUtF"}},
+        {"inlineData":{"mimeType":"audio/wav","data":"AAAA"}},
+        {"inlineData":{"mimeType":"image/png","data":"UkVBTA=="}}
+      ]}}]}}]}}}
+    '''));
+    expect(r.images.length, 1);
+    expect(r.images.first.b64, 'UkVBTA==');
+  });
+
+  test('Batch 解析：条目级错误被收集而不是静默丢弃', () {
+    final r = BatchResponseParser.parse(jsonDecode('''
+    {"metadata":{"state":"BATCH_STATE_SUCCEEDED"},"response":{"inlinedResponses":{
+      "inlinedResponses":[{"error":{"code":3,"message":"safety blocked"}}]}}}
+    '''));
+    expect(r.images, isEmpty);
+    expect(r.itemErrors.length, 1);
+    expect(r.itemErrors.first, contains('safety blocked'));
   });
 }

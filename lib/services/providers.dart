@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import '../core/batch_response.dart';
 import '../core/models.dart';
 import '../core/prompt_optimizer.dart';
 import '../core/rust_bridge.dart';
@@ -1232,25 +1233,46 @@ class ProviderService {
       url: '$kGeminiOfficialBase/${job.jobName}',
       headers: _authHeaders(ProviderId.gemini, cfg.key),
       proxy: proxy,
-      timeoutMs: 60000,
+      // 内联结果会把全部图片的 base64 塞进一个响应体，几十 MB 很常见；
+      // 60 秒走代理极易半途超时，表现为「流量走了一堆但一张图没到手」。
+      timeoutMs: 300000,
     );
     if (!r.ok) throw Exception(_fmtErr(r));
 
     final body = r.jsonBody as Map?;
-    final state = (body?['state'] ?? body?['metadata']?['state'] ?? '').toString();
-    if (state == 'JOB_STATE_FAILED' || state == 'JOB_STATE_CANCELLED' || state == 'JOB_STATE_EXPIRED') {
-      final msg = (body?['error']?['message'] ?? state).toString();
+    if (body == null) throw Exception('Batch 查询响应不是合法 JSON');
+
+    // 统一交给纯 Dart 解析器：处理 BATCH_STATE_* 前缀、metadata.state 位置、
+    // 以及 inlinedResponses 的双重嵌套（REST 上并不存在 dest）。
+    final parsed = BatchResponseParser.parse(body);
+    final state = parsed.state;
+
+    if (parsed.isFailed) {
+      final errNode = body['error'];
+      final msg = (errNode is Map ? errNode['message'] : errNode)?.toString() ??
+          state;
       throw Exception('Batch 任务结束于 $state：$msg');
     }
-    if (state != 'JOB_STATE_SUCCEEDED') return null;
+    if (!parsed.isSucceeded) return null;
 
-    final rawItems = <({String? b64, String? url, String mime})>[];
-    final dest = body?['dest'] ?? body?['response']?['dest'];
-    final list = (dest?['inlinedResponses'] ?? dest?['inlined_responses']) as List? ?? [];
-    for (final item in list) {
-      if (item is Map) _collectAnyImages(item['response'] ?? item, rawItems);
+    // 输出走文件时（提交未用 inline 或服务端改走文件），明确报错而不是静默空手。
+    if (parsed.responsesFile != null && parsed.images.isEmpty) {
+      throw Exception(
+        'Batch 结果输出到文件（${parsed.responsesFile}），当前版本仅支持内联结果收取',
+      );
     }
-    if (rawItems.isEmpty) return (results: <MediaResult>[], state: state);
+
+    final rawItems = <({String? b64, String? url, String mime})>[
+      for (final img in parsed.images) (b64: img.b64, url: img.url, mime: img.mime),
+    ];
+    if (rawItems.isEmpty) {
+      // 逐条请求失败（如安全策略拦截）时，把真实原因抛出来，别只说「没返回图片」
+      if (parsed.itemErrors.isNotEmpty) {
+        throw Exception('Batch 全部 ${parsed.itemErrors.length} 条请求失败：'
+            '${parsed.itemErrors.take(3).join(' | ')}');
+      }
+      return (results: <MediaResult>[], state: state);
+    }
 
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final out = <MediaResult>[];
