@@ -147,6 +147,22 @@ void main() {
   check('字符串安全', BatchResponseParser.parse('oops').state.isEmpty);
   check('空 Map 安全', BatchResponseParser.parse({}).isTerminal == false);
 
+
+  stdout.writeln('[10] 保险：done=true 但 state 缺失时不能空手顺延');
+  final noState = BatchResponseParser.parse(jsonDecode('''
+  {"name":"batches/x","done":true,
+   "response":{"inlinedResponses":{"inlinedResponses":[
+     {"response":{"candidates":[{"content":{"parts":[
+       {"inlineData":{"mimeType":"image/png","data":"QUJD"}}]}}]}}
+   ]}}}
+  '''));
+  check('仍判为成功（不再当成还在跑）', noState.isSucceeded, noState.state);
+  check('确认识别到 1 张图', noState.images.length == 1, '${noState.images.length}');
+
+  final noStateRunning = BatchResponseParser.parse(jsonDecode(
+      '{"name":"batches/y","done":false,"metadata":{"state":"BATCH_STATE_RUNNING"}}'));
+  check('仍在跑的不会被误判成功', !noStateRunning.isSucceeded);
+
   stdout.writeln(_fail == 0 ? '\n结果：全部通过 ✅' : '\n结果：$_fail 项失败 ❌');
   exit(_fail == 0 ? 0 : 1);
 }

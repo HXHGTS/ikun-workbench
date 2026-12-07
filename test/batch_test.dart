@@ -151,4 +151,19 @@ void main() {
     expect(r.itemErrors.length, 1);
     expect(r.itemErrors.first, contains('safety blocked'));
   });
+
+  test('Batch 解析：done=true 但 state 缺失时不得空手顺延', () {
+    final r = BatchResponseParser.parse(jsonDecode('''
+    {"name":"batches/x","done":true,"response":{"inlinedResponses":{
+      "inlinedResponses":[{"response":{"candidates":[{"content":{"parts":[
+        {"inlineData":{"mimeType":"image/png","data":"QUJD"}}]}}]}}]}}}
+    '''));
+    expect(r.isSucceeded, isTrue);
+    expect(r.images.length, 1);
+
+    // 仍在跑的任务不能被这条保险误判为成功
+    final running = BatchResponseParser.parse(jsonDecode(
+        '{"name":"batches/y","done":false,"metadata":{"state":"BATCH_STATE_RUNNING"}}'));
+    expect(running.isSucceeded, isFalse);
+  });
 }

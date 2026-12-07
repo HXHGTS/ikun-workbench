@@ -93,6 +93,10 @@ class BatchResponseParser {
         .toString();
     final state = normalizeState(rawState);
 
+    // 保险：某些响应可能只给 done:true 而不给 state（或 state 字段被裁掉）。
+    // 这时若已有结果就直接按成功处理，避免再次退化成「永远当成还在跑」。
+    final doneFlag = body['done'] == true;
+
     // 结果容器：优先 response，其次 metadata.output，最后兼容 SDK 的 dest
     final containers = <dynamic>[
       body['response'],
@@ -131,9 +135,13 @@ class BatchResponseParser {
         state == 'JOB_STATE_CANCELLED' ||
         state == 'JOB_STATE_EXPIRED';
 
+    // state 缺失但 done:true 且确实拿到了结果 → 视为成功，绝不空手顺延
+    final synthesizedSuccess =
+        state.isEmpty && doneFlag && (images.isNotEmpty || responsesFile != null);
+
     return BatchOperationResult(
-      state: state,
-      isTerminal: isTerminal,
+      state: synthesizedSuccess ? 'JOB_STATE_SUCCEEDED' : state,
+      isTerminal: isTerminal || synthesizedSuccess,
       images: images,
       itemErrors: errors,
       responsesFile: responsesFile,
