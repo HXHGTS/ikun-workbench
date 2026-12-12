@@ -1111,7 +1111,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
             _lb(
               '官方工具',
               state.geminiWebSearch
-                  ? '· 联网检索按次计费（$14/1000 次，月赠 5000）'
+                  ? '· 联网检索按次计费（\$14/1000 次，月赠 5000）'
                   : '· 提示词含链接时自动读取网页内容',
             ),
             Wrap(
