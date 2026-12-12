@@ -211,6 +211,30 @@ jobs:
         with:
           workspaces: 'rust_core'
 
+      # Windows runner 从 20261207.335 镜像起不再自带 unzip（Git for Windows
+      # 2.56.1.windows.2 起把它从 PATH 移除），而 subosito/flutter-action 的
+      # setup.sh 第 54 行用 `unzip -q -o` 解压 SDK，缺了就 exit 127。
+      # 上游未修：actions/runner-images#15504、subosito/flutter-action#408。
+      # 这里按需安装；镜像恢复自带 unzip 后本步骤自动变 0 秒空操作。
+      - name: Ensure unzip available (Windows runner workaround)
+        shell: pwsh
+        run: |
+          if (Get-Command unzip -ErrorAction SilentlyContinue) {
+            Write-Host ("unzip already present: " + (Get-Command unzip).Source)
+            exit 0
+          }
+          Write-Host "unzip missing on this image, installing via Chocolatey..."
+          choco install unzip -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "choco install unzip 失败（exit $LASTEXITCODE）" }
+          $chocoBin = 'C:\ProgramData\chocolatey\bin'
+          if (Test-Path $chocoBin) { $chocoBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8 }
+          $env:Path = "$chocoBin;$env:Path"
+          # 立即校验，避免让后续 action 以 exit 127 惨死而不是给出可读原因
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            throw "unzip 安装后仍不可用，请检查 Chocolatey 源或改用 7-Zip shim 方案"
+          }
+          Write-Host ("unzip ready: " + (Get-Command unzip).Source)
+
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
