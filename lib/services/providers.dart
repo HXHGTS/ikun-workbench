@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import '../core/batch_response.dart';
+import '../core/gemini_tools.dart';
 import '../core/models.dart';
 import '../core/prompt_optimizer.dart';
 import '../core/rust_bridge.dart';
@@ -19,6 +20,12 @@ class GenImageParams {
   final int n;
   final GeminiApiMode apiMode;
 
+  /// 是否允许模型联网检索（Google 搜索接地）。按次计费，默认关。
+  final bool webSearch;
+
+  /// 是否挂 url_context（prompt 含链接时才为 true）。
+  final bool urlContext;
+
   const GenImageParams({
     required this.model,
     required this.prompt,
@@ -30,6 +37,8 @@ class GenImageParams {
     required this.transparent,
     required this.n,
     this.apiMode = GeminiApiMode.sync,
+    this.webSearch = false,
+    this.urlContext = false,
   });
 }
 
@@ -856,12 +865,17 @@ class ProviderService {
         if (p.ratio.isNotEmpty && p.ratio != 'custom') rf['aspect_ratio'] = p.ratio;
         final iSize = geminiImageSize(p.model, p.res);
         if (iSize != null) rf['image_size'] = iSize;
+        final tools = GeminiTools.forInteraction(
+          webSearch: p.webSearch,
+          urlContext: p.urlContext,
+        );
         final body = <String, dynamic>{
           'model': p.model,
           'input': input,
           'response_format': rf,
           'store': true,
           'stream': false,
+          if (tools.isNotEmpty) 'tools': tools,
         };
 
         final rounds = p.n.clamp(1, 4);
@@ -966,11 +980,16 @@ class ProviderService {
           'responseModalities': ['TEXT', 'IMAGE'],
           if (imgCfg.isNotEmpty) 'imageConfig': imgCfg,
         };
+        final tools = GeminiTools.forGenerateContent(
+          webSearch: p.webSearch,
+          urlContext: p.urlContext,
+        );
         final body = {
           'contents': [
             {'role': 'user', 'parts': parts}
           ],
           'generationConfig': genCfg,
+          if (tools.isNotEmpty) 'tools': tools,
         };
 
         final rounds = p.n.clamp(1, 4);

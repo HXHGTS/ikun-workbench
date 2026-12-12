@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ikun_workbench/core/gemini_tools.dart';
 import 'package:ikun_workbench/core/models.dart';
 import 'package:ikun_workbench/services/providers.dart';
 
@@ -115,5 +116,55 @@ void main() {
     expect(src.contains('wantN'), isFalse);
     // 循环语义仍在
     expect(src.contains('final rounds = p.n.clamp(1, 4);'), isTrue);
+  });
+
+  test('Gemini 自带工具：两种接口格式各自正确', () {
+    // Interactions：type 判别式
+    final i = GeminiTools.forInteraction(webSearch: true, urlContext: true);
+    expect(i.length, 2);
+    expect(i[0]['type'], 'google_search');
+    expect(i[1]['type'], 'url_context');
+
+    // 经典 generateContent：camelCase 顶层键
+    final g = GeminiTools.forGenerateContent(webSearch: true, urlContext: true);
+    expect(g[0].containsKey('googleSearch'), isTrue);
+    expect(g[1].containsKey('urlContext'), isTrue);
+
+    // 全关时不下发 tools 字段内容
+    expect(GeminiTools.forInteraction(webSearch: false, urlContext: false), isEmpty);
+  });
+
+  test('Gemini 自带工具：默认关闭，不产生按次计费', () {
+    // 是付费功能（$14/1000 次搜索），状态默认必须是 false
+    expect(WorkbenchState().geminiWebSearch, isFalse);
+
+    // 且开关未开时，即使模型支持也不挂搜索工具
+    final d = GeminiTools.decide(
+      model: 'gemini-nano-banana-2.1',
+      prompt: '画只猫',
+      webSearchEnabled: false,
+    );
+    expect(d.webSearch, isFalse);
+  });
+
+  test('Gemini 自带工具：已弃用模型不放行搜索，避免 400', () {
+    expect(GeminiTools.supportsWebSearch('gemini-2.5-flash-image'), isFalse);
+    expect(GeminiTools.supportsWebSearch('gemini-nano-banana-2.1'), isTrue);
+  });
+
+  test('url_context 只在提示词含链接时挂载', () {
+    final withUrl = GeminiTools.decide(
+      model: 'gemini-nano-banana-2.1',
+      prompt: '总结 https://example.com 的内容',
+      webSearchEnabled: false,
+    );
+    expect(withUrl.urlContext, isTrue);
+
+    final noUrl = GeminiTools.decide(
+      model: 'gemini-nano-banana-2.1',
+      prompt: '画只猫',
+      webSearchEnabled: false,
+    );
+    expect(noUrl.urlContext, isFalse);
   });
 }

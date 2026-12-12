@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
+import '../core/gemini_tools.dart';
 import '../core/models.dart';
 import '../core/rust_bridge.dart';
 import '../core/storage.dart';
@@ -401,6 +402,13 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
           priority: state.notifPriority,
           text: '图片生成中 · $model',
         );
+        // 官方自带工具：搜索接地按开关 + 模型支持；url_context 仅当提示词含链接
+        final tools = GeminiTools.decide(
+          model: model,
+          prompt: prompt,
+          webSearchEnabled:
+              state.platform == ProviderId.gemini && state.geminiWebSearch,
+        );
         final list = await ProviderService.generateImages(
           id: state.platform,
           cfg: cfg,
@@ -416,6 +424,8 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
             transparent: state.transparent,
             n: state.n,
             apiMode: state.geminiMode,
+            webSearch: tools.webSearch,
+            urlContext: tools.urlContext,
           ),
         );
         for (final rec in list) {
@@ -987,6 +997,50 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
                   ),
               ],
             ),
+            const SizedBox(height: 8),
+            _lb(
+              '官方工具',
+              state.geminiWebSearch
+                  ? '· 联网检索按次计费（$14/1000 次，月赠 5000）'
+                  : '· 提示词含链接时自动读取网页内容',
+            ),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                _chip(
+                  label: '🔍 联网搜索',
+                  on: state.geminiWebSearch,
+                  onTap: () {
+                    setState(() => state.geminiWebSearch = !state.geminiWebSearch);
+                    _save();
+                  },
+                ),
+                if (GeminiTools.containsUrl(_promptCtrl.text))
+                  _chip(
+                    label: '🔗 读网页（已检测到 '
+                        '${GeminiTools.countUrls(_promptCtrl.text)} 个链接）',
+                    on: true,
+                    disabled: true,
+                    onTap: () {},
+                  ),
+              ],
+            ),
+            if (state.geminiWebSearch &&
+                !GeminiTools.supportsWebSearch(
+                    _imgModelCtrl.text.trim().isEmpty
+                        ? state.curCfg.imgModel
+                        : _imgModelCtrl.text.trim()))
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  '⚠️ 当前模型不支持搜索接地，开关不会生效（如 gemini-2.5-flash-image）',
+                  style: TextStyle(
+                    color: const Color(0xFFFFC46B).withValues(alpha: 0.9),
+                    fontSize: 10.5,
+                  ),
+                ),
+              ),
           ],
           _lb('提示词 Prompt', state.task == TaskKind.image ? '（支持添加最多 4 张参考图）' : '（参考图=首帧/尾帧）'),
           Stack(

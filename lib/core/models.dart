@@ -286,6 +286,11 @@ class WorkbenchState {
   String notifPriority;
   GeminiApiMode geminiMode;
   double batchReminderHours;
+
+  /// Gemini 官方「Google 搜索接地」开关：开启后模型可联网检索实时信息再生成。
+  /// 官方对 Gemini 3+ 按**每次搜索查询**计费（$14/1000 次，月赠 5000 次，
+  /// 另有 1500 请求/天限制），因此默认关闭，由用户显式开启。
+  bool geminiWebSearch;
   Map<ProviderId, ProviderConfig> platforms;
   Map<ProviderId, ModelCacheEntry> modelCache;
   ProxySettings proxy;
@@ -311,6 +316,7 @@ class WorkbenchState {
     this.notifPriority = 'default',
     this.geminiMode = GeminiApiMode.sync,
     this.batchReminderHours = 24.0,
+    this.geminiWebSearch = false,
     Map<ProviderId, ProviderConfig>? platforms,
     Map<ProviderId, ModelCacheEntry>? modelCache,
     ProxySettings? proxy,
@@ -390,6 +396,7 @@ class WorkbenchState {
       'notifPriority': notifPriority,
       'geminiMode': geminiMode.name,
       'batchReminderHours': batchReminderHours,
+      'geminiWebSearch': geminiWebSearch,
       'platforms': pMap,
       'modelCache': cMap,
       'proxy': proxy.toJson(),
@@ -446,6 +453,7 @@ class WorkbenchState {
       notifPriority: (d['notifPriority'] as String?) ?? 'default',
       geminiMode: GeminiApiMode.tryParse(d['geminiMode'] as String?),
       batchReminderHours: sanitizeBatchHours(d['batchReminderHours'] as num?),
+      geminiWebSearch: d['geminiWebSearch'] == true,
       platforms: defs,
       modelCache: cache,
       proxy: ProxySettings.fromJson(d['proxy'] as Map<String, dynamic>?),
