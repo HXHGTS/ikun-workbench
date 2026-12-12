@@ -18,6 +18,8 @@ dependencies:
   file_picker: ^13.0.0
   video_player: ^2.9.5
   video_player_win: ^3.3.0
+  # 接地来源署名需要「单击直达原网页」（Google Image Search 接地合规要求）
+  url_launcher: ^6.3.1
 
 dev_dependencies:
   flutter_test:

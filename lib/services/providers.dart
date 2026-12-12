@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import '../core/batch_response.dart';
 import '../core/gemini_tools.dart';
+import '../core/grounding_sources.dart';
 import '../core/models.dart';
 import '../core/prompt_optimizer.dart';
 import '../core/rust_bridge.dart';
@@ -26,6 +27,9 @@ class GenImageParams {
   /// 是否挂 url_context（prompt 含链接时才为 true）。
   final bool urlContext;
 
+  /// 是否启用图片搜索接地（仅部分 Preview 模型支持）。
+  final bool imageSearch;
+
   const GenImageParams({
     required this.model,
     required this.prompt,
@@ -39,6 +43,7 @@ class GenImageParams {
     this.apiMode = GeminiApiMode.sync,
     this.webSearch = false,
     this.urlContext = false,
+    this.imageSearch = false,
   });
 }
 
@@ -794,12 +799,21 @@ class ProviderService {
   }
 
   /* ═══════════ 图像生成 ═══════════ */
+
+  /// 最近一次生图请求的接地来源（用于满足官方署名要求）。
+  ///
+  /// 为什么用静态字段而不是改返回值：generateImages 返回 List<MediaResult>，
+  /// 该结构会落库，塞接地信息会污染历史表；而接地来源只对「本次结果」有意义，
+  /// 界面上用完即弃。App 内同一时刻只跑一个生成任务，因此静态字段安全。
+  /// 每次 generateImages 开头都会重置，避免上次残留被误展示。
+  static GroundingResult lastGrounding = const GroundingResult();
   static Future<List<MediaResult>> generateImages({
     required ProviderId id,
     required ProviderConfig cfg,
     required ProxySettings proxy,
     required GenImageParams p,
   }) async {
+    lastGrounding = const GroundingResult();
     // Never spend money on a request that silently drops selected references.
     if (p.refPaths.isNotEmpty && id == ProviderId.gemini && p.model.toLowerCase().startsWith('imagen')) {
       throw Exception('Imagen 文生图接口不支持当前参考图输入，请改用 Gemini 图像模型或移除参考图');
@@ -868,6 +882,7 @@ class ProviderService {
         final tools = GeminiTools.forInteraction(
           webSearch: p.webSearch,
           urlContext: p.urlContext,
+          imageSearch: p.imageSearch,
         );
         final body = <String, dynamic>{
           'model': p.model,
@@ -894,6 +909,8 @@ class ProviderService {
             throw Exception(_fmtErr(r));
           }
           lastBody = r.jsonBody;
+          // 记录接地来源（有则用于署名展示，无则保持空）
+          lastGrounding = GroundingParser.parse(lastBody);
           // 只取 model_output 步骤里的图，跳过 thought 临时图与 input 回显
           final one = <({String? b64, String? url, String mime})>[];
           collectInteractionImages(lastBody, one);
@@ -983,6 +1000,7 @@ class ProviderService {
         final tools = GeminiTools.forGenerateContent(
           webSearch: p.webSearch,
           urlContext: p.urlContext,
+          imageSearch: p.imageSearch,
         );
         final body = {
           'contents': [
@@ -1007,6 +1025,8 @@ class ProviderService {
             throw Exception(_fmtErr(r));
           }
           lastBody = r.jsonBody;
+          // 记录接地来源（:generateContent 的 groundingMetadata 在 candidate 上）
+          lastGrounding = GroundingParser.parse(lastBody);
           final cands = (lastBody as Map?)?['candidates'] as List? ?? [];
           for (final c in cands) {
             if (c is! Map) continue;

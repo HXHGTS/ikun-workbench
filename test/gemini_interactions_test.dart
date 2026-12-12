@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ikun_workbench/core/gemini_tools.dart';
+import 'package:ikun_workbench/core/grounding_sources.dart';
 import 'package:ikun_workbench/core/models.dart';
 import 'package:ikun_workbench/services/providers.dart';
 
@@ -166,5 +167,70 @@ void main() {
       webSearchEnabled: false,
     );
     expect(noUrl.urlContext, isFalse);
+  });
+
+  test('Image Search：两种接口格式各自正确', () {
+    // Interactions 用 search_types 数组
+    final i = GeminiTools.forInteraction(
+        webSearch: true, urlContext: false, imageSearch: true);
+    final types = i[0]['search_types'] as List;
+    expect(types.contains('web_search'), isTrue);
+    expect(types.contains('image_search'), isTrue);
+
+    // :generateContent 用 searchTypes 对象（驼峰）
+    final g = GeminiTools.forGenerateContent(
+        webSearch: true, urlContext: false, imageSearch: true);
+    final st = (g[0]['googleSearch'] as Map)['searchTypes'] as Map;
+    expect(st.containsKey('imageSearch'), isTrue);
+    expect(st.containsKey('webSearch'), isTrue);
+    // 防混用：不能把下划线形态塞给 generateContent
+    expect((g[0]['googleSearch'] as Map).containsKey('search_types'), isFalse);
+  });
+
+  test('Image Search：白名单比 web 搜索更窄', () {
+    // 官方 Preview 仅这三个模型
+    expect(GeminiTools.supportsImageSearch('gemini-nano-banana-3'), isTrue);
+    expect(GeminiTools.supportsImageSearch('gemini-nano-banana-2.1'), isTrue);
+    expect(GeminiTools.supportsImageSearch('gemini-3.1-flash-image'), isTrue);
+    // 3-pro-image 在 web 白名单但不在图搜白名单
+    expect(GeminiTools.supportsWebSearch('gemini-3-pro-image'), isTrue);
+    expect(GeminiTools.supportsImageSearch('gemini-3-pro-image'), isFalse);
+    expect(GeminiTools.supportsImageSearch('gemini-2.5-flash-image'), isFalse);
+  });
+
+  test('Image Search：默认关闭，避免意外 Preview 计费', () {
+    expect(WorkbenchState().geminiImageSearch, isFalse);
+    final d = GeminiTools.decide(
+      model: 'gemini-nano-banana-3',
+      prompt: '画只猫',
+      webSearchEnabled: false,
+    );
+    expect(d.imageSearch, isFalse);
+  });
+
+  test('接地来源：图源必须给出网页链接而非图片直链', () {
+    // 官方合规要求：署名指向「包含图片的网页」，且单击直达原网页。
+    final body = jsonDecode('''
+    {"candidates":[{"groundingMetadata":{
+      "imageSearchQueries":["tokyo tower"],
+      "groundingChunks":[
+        {"image":{"sourceUri":"https://ex.com/page","imageUri":"https://ex.com/img.jpg"}}
+      ]}}]}
+    ''');
+    final r = GroundingParser.parse(body);
+    expect(r.sources.length, 1);
+    expect(r.sources.first.isImage, isTrue);
+    // clickableUri 必须是网页，不是图片文件
+    expect(r.sources.first.clickableUri, 'https://ex.com/page');
+    expect(r.sources.first.clickableUri, isNot('https://ex.com/img.jpg'));
+    expect(r.hasAttribution, isTrue);
+  });
+
+  test('接地来源：无接地时不产生署名需求', () {
+    final r = GroundingParser.parse(jsonDecode(
+        '{"candidates":[{"content":{"parts":[{"text":"hi"}]}}]}'));
+    expect(r.isEmpty, isTrue);
+    expect(r.hasAttribution, isFalse);
+    expect(GroundingParser.parse(null).isEmpty, isTrue);
   });
 }

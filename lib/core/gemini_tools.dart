@@ -11,6 +11,18 @@
 ///   每月赠送 5000 次；付费层另有 1500 请求/天限制。
 /// - 一次 prompt 可能触发多条查询（模型自行拆分），就计多次。
 /// - URL context 不额外收搜索费，但抓回的内容按输入 token 计费。
+///
+/// Grounding with Google Image Search（Preview）：
+/// - 让模型检索真实网络图片作为视觉参考，适合「画当前某地实景」类需求。
+/// - 仅以下模型支持：gemini-nano-banana-3 / gemini-nano-banana-2.1 /
+///   gemini-3.1-flash-image。
+/// - 两种接口的 searchTypes 形态不同（照抄会 400）：
+///   · Interactions：`{"type":"google_search","search_types":["web_search","image_search"]}`
+///   · :generateContent：`{"googleSearch":{"searchTypes":{"imageSearch":{},
+///     "webSearch":{}}}}`
+/// - 合规硬要求：若展示模型检索到的源图，必须提供**单击直达原网页**的链接
+///   （不是图片文件地址），不得用中间查看器包裹。本实现对来源 URL 原样保留，
+///   由界面直接展示，避免违规。
 library;
 
 class GeminiTools {
@@ -25,6 +37,26 @@ class GeminiTools {
     'gemini-3-pro-image',
     'gemini-3.1-flash-image',
   };
+
+  /// 官方明确的 Grounding with Google Image Search 支持模型（Preview）。
+  /// 三个之外一律不放行，避免 400。
+  static const Set<String> imageSearchCapableModels = <String>{
+    'gemini-nano-banana-3',
+    'gemini-nano-banana-2.1',
+    'gemini-3.1-flash-image',
+  };
+
+  /// 该模型是否支持图片搜索接地（比 web search 白名单更窄）。
+  static bool supportsImageSearch(String model) {
+    final m = model.trim().toLowerCase();
+    if (m.isEmpty) return false;
+    if (imageSearchCapableModels.contains(m)) return true;
+    // 允许 -preview 等后缀变体，但不放行 2.5
+    if (m.contains('2.5-flash-image')) return false;
+    return m.contains('nano-banana-3') ||
+        m.contains('nano-banana-2.1') ||
+        m.contains('3.1-flash-image');
+  }
 
   /// 该图像模型是否支持 Google 搜索接地。
   static bool supportsWebSearch(String model) {
@@ -57,23 +89,54 @@ class GeminiTools {
   }
 
   /// Interactions API 的 tools 数组。
+  ///
+  /// imageSearch 通过 `search_types` **数组**声明；
+  /// 两者都不开时不下发 `search_types`（等价于默认 web_search）。
   static List<Map<String, dynamic>> forInteraction({
     required bool webSearch,
     required bool urlContext,
+    bool imageSearch = false,
   }) {
     final tools = <Map<String, dynamic>>[];
-    if (webSearch) tools.add({'type': 'google_search'});
+    if (webSearch || imageSearch) {
+      final types = <String>[
+        if (webSearch) 'web_search',
+        if (imageSearch) 'image_search',
+      ];
+      tools.add({
+        'type': 'google_search',
+        'search_types': types,
+      });
+    }
     if (urlContext) tools.add({'type': 'url_context'});
     return tools;
   }
 
   /// 经典 :generateContent 的 tools 数组（camelCase 字段名）。
+  ///
+  /// imageSearch 通过 `searchTypes` **对象**声明（与 Interactions 的数组形态不同）：
+  /// `{"googleSearch":{"searchTypes":{"imageSearch":{},"webSearch":{}}}}`
   static List<Map<String, dynamic>> forGenerateContent({
     required bool webSearch,
     required bool urlContext,
+    bool imageSearch = false,
   }) {
     final tools = <Map<String, dynamic>>[];
-    if (webSearch) tools.add({'googleSearch': <String, dynamic>{}});
+    if (webSearch || imageSearch) {
+      if (imageSearch) {
+        tools.add({
+          'googleSearch': {
+            'searchTypes': {
+              if (imageSearch) 'imageSearch': <String, dynamic>{},
+              if (webSearch) 'webSearch': <String, dynamic>{},
+            },
+          },
+        });
+      } else {
+        // 只开 web search 时保持最简形态，等价于默认行为
+        tools.add({'googleSearch': <String, dynamic>{}});
+      }
+    }
     if (urlContext) tools.add({'urlContext': <String, dynamic>{}});
     return tools;
   }
@@ -83,13 +146,21 @@ class GeminiTools {
   /// 规则：
   /// - webSearch 仅在用户显式开启**且**模型支持时才挂；
   /// - urlContext 仅在 prompt 里确有 URL 时才挂（否则纯属浪费）。
-  static ({bool webSearch, bool urlContext}) decide({
+  static ({bool webSearch, bool urlContext, bool imageSearch}) decide({
     required String model,
     required String prompt,
     required bool webSearchEnabled,
+    bool imageSearchEnabled = false,
   }) {
     final canSearch = webSearchEnabled && supportsWebSearch(model);
+    // 图片搜索白名单更窄，且必须显式开启：它是 Preview 能力，
+    // 且会把检索到的源图作为视觉参考，可能影响生成风格。
+    final canImage = imageSearchEnabled && supportsImageSearch(model);
     final hasUrl = containsUrl(prompt);
-    return (webSearch: canSearch, urlContext: hasUrl);
+    return (
+      webSearch: canSearch,
+      urlContext: hasUrl,
+      imageSearch: canImage,
+    );
   }
 }

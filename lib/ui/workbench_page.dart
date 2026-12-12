@@ -4,7 +4,9 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
+import 'package:url_launcher/url_launcher.dart';
 import '../core/gemini_tools.dart';
+import '../core/grounding_sources.dart';
 import '../core/models.dart';
 import '../core/rust_bridge.dart';
 import '../core/storage.dart';
@@ -49,6 +51,9 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
   bool _statusErr = false;
   String _balanceText = '💰 填写 Key 后可查余额';
   final Map<ProviderId, ({String text, int ts})> _balCache = {};
+
+  /// 本次生成得到的接地来源（用于按官方要求展示署名链接）。
+  GroundingResult _grounding = const GroundingResult();
 
   final List<String> _refPaths = [];
   final List<MediaResult> _results = [];
@@ -389,6 +394,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
       _abortFlag = false;
       _vidProgress = null;
       _statusErr = false;
+      _grounding = const GroundingResult();
       _statusText = '正在请求 ${state.platform.label} · $model …';
     });
 
@@ -408,6 +414,8 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
           prompt: prompt,
           webSearchEnabled:
               state.platform == ProviderId.gemini && state.geminiWebSearch,
+          imageSearchEnabled:
+              state.platform == ProviderId.gemini && state.geminiImageSearch,
         );
         final list = await ProviderService.generateImages(
           id: state.platform,
@@ -426,6 +434,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
             apiMode: state.geminiMode,
             webSearch: tools.webSearch,
             urlContext: tools.urlContext,
+            imageSearch: tools.imageSearch,
           ),
         );
         for (final rec in list) {
@@ -433,7 +442,9 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
           if (mounted) setState(() => _results.insert(0, rec));
         }
         final cTxt = list.first.costText;
+        // 取回本次接地来源：图搜/网页搜索命中时按官方要求展示署名
         setState(() {
+          _grounding = ProviderService.lastGrounding;
           _statusErr = false;
           _statusText = '✅ 生成完成 · ${list.length} 张$cTxt · ${state.platform.label}';
         });
@@ -569,6 +580,103 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
     }
   }
 
+  /// 接地来源署名条。
+  ///
+  /// 官方硬性要求（Grounding with Google Image Search）：
+  /// 必须提供指向「包含该图片的网页」的可点击链接，且单击即直达，不得经中间页。
+  /// 因此这里每一条都是一次点击直接 launchUrl，不做二次确认或跳板。
+  Widget _buildGroundingBar() {
+    final g = _grounding;
+    if (g.isEmpty || !g.hasAttribution) {
+      // 有查询但无可署名来源时，仍如实告知已联网，避免用户以为没生效
+      if (g.webSearchQueries.isEmpty && g.imageSearchQueries.isEmpty) {
+        return const SizedBox.shrink();
+      }
+    }
+    final links = g.sources.where((s) => s.hasLink).toList();
+    if (links.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final queries = <String>[
+      ...g.imageSearchQueries,
+      ...g.webSearchQueries,
+    ].take(3).toList();
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+      child: GlassPanel(
+        blur: 10,
+        borderRadius: BorderRadius.circular(12),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Text('🔎', style: TextStyle(fontSize: 12)),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    queries.isEmpty
+                        ? '已联网检索，来源如下'
+                        : '已联网检索：${queries.join(' · ')}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.62),
+                      fontSize: 10.5,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final s in links.take(6))
+                  GestureDetector(
+                    onTap: () async {
+                      final uri = Uri.tryParse(s.clickableUri!);
+                      if (uri == null) return;
+                      final ok = await launchUrl(
+                        uri,
+                        mode: LaunchMode.externalApplication,
+                      );
+                      if (!ok && mounted) {
+                        _toast('无法打开链接：${s.clickableUri}', isErr: true);
+                      }
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 9, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF8A93FF).withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(
+                          color: const Color(0xFF8A93FF).withValues(alpha: 0.35),
+                        ),
+                      ),
+                      child: Text(
+                        s.title ?? s.domain ?? '来源',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFFB9BFFF),
+                          fontSize: 10.5,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   String _dueLabel(int dueAt) {
     final d = DateTime.fromMillisecondsSinceEpoch(dueAt).difference(DateTime.now());
     if (d.isNegative) return '已到时间';
@@ -677,6 +785,8 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
                 SafeArea(
                   child: Column(
                     children: [
+                      // 接地来源署名（有接地命中时才出现）
+                      _buildGroundingBar(),
                       // 顶栏
                       Padding(
                         padding: const EdgeInsets.fromLTRB(14, 10, 14, 8),
@@ -1016,6 +1126,14 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
                     _save();
                   },
                 ),
+                _chip(
+                  label: '🖼️ 图搜参考',
+                  on: state.geminiImageSearch,
+                  onTap: () {
+                    setState(() => state.geminiImageSearch = !state.geminiImageSearch);
+                    _save();
+                  },
+                ),
                 if (GeminiTools.containsUrl(_promptCtrl.text))
                   _chip(
                     label: '🔗 读网页（已检测到 '
@@ -1035,6 +1153,22 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
                 padding: const EdgeInsets.only(top: 4),
                 child: Text(
                   '⚠️ 当前模型不支持搜索接地，开关不会生效（如 gemini-2.5-flash-image）',
+                  style: TextStyle(
+                    color: const Color(0xFFFFC46B).withValues(alpha: 0.9),
+                    fontSize: 10.5,
+                  ),
+                ),
+              ),
+            if (state.geminiImageSearch &&
+                !GeminiTools.supportsImageSearch(
+                    _imgModelCtrl.text.trim().isEmpty
+                        ? state.curCfg.imgModel
+                        : _imgModelCtrl.text.trim()))
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  '⚠️ 图搜参考仅支持 gemini-nano-banana-3 / 2.1 / 3.1-flash-image，'
+                  '当前模型不会生效',
                   style: TextStyle(
                     color: const Color(0xFFFFC46B).withValues(alpha: 0.9),
                     fontSize: 10.5,
