@@ -292,9 +292,6 @@ class WorkbenchState {
   /// 另有 1500 请求/天限制），因此默认关闭，由用户显式开启。
   bool geminiWebSearch;
 
-  /// Grounding with Google Image Search 开关（Preview）。
-  /// 让模型检索真实网络图片作为视觉参考，仅部分图像模型支持，默认关闭。
-  bool geminiImageSearch;
   Map<ProviderId, ProviderConfig> platforms;
   Map<ProviderId, ModelCacheEntry> modelCache;
   ProxySettings proxy;
@@ -321,7 +318,6 @@ class WorkbenchState {
     this.geminiMode = GeminiApiMode.sync,
     this.batchReminderHours = 24.0,
     this.geminiWebSearch = false,
-    this.geminiImageSearch = false,
     Map<ProviderId, ProviderConfig>? platforms,
     Map<ProviderId, ModelCacheEntry>? modelCache,
     ProxySettings? proxy,
@@ -402,7 +398,6 @@ class WorkbenchState {
       'geminiMode': geminiMode.name,
       'batchReminderHours': batchReminderHours,
       'geminiWebSearch': geminiWebSearch,
-      'geminiImageSearch': geminiImageSearch,
       'platforms': pMap,
       'modelCache': cMap,
       'proxy': proxy.toJson(),
@@ -460,7 +455,6 @@ class WorkbenchState {
       geminiMode: GeminiApiMode.tryParse(d['geminiMode'] as String?),
       batchReminderHours: sanitizeBatchHours(d['batchReminderHours'] as num?),
       geminiWebSearch: d['geminiWebSearch'] == true,
-      geminiImageSearch: d['geminiImageSearch'] == true,
       platforms: defs,
       modelCache: cache,
       proxy: ProxySettings.fromJson(d['proxy'] as Map<String, dynamic>?),

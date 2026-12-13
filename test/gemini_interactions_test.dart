@@ -200,7 +200,6 @@ void main() {
   });
 
   test('Image Search：默认关闭，避免意外 Preview 计费', () {
-    expect(WorkbenchState().geminiImageSearch, isFalse);
     final d = GeminiTools.decide(
       model: 'gemini-nano-banana-3',
       prompt: '画只猫',
