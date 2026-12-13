@@ -287,7 +287,7 @@ class WorkbenchState {
   GeminiApiMode geminiMode;
   double batchReminderHours;
 
-  /// Gemini 官方「Google 搜索接地」开关：开启后模型可联网检索实时信息再生成。
+  /// Gemini 官方提示词优化「Google 搜索接地」开关：开启后优化模型可联网检索。
   /// 官方对 Gemini 3+ 按**每次搜索查询**计费（$14/1000 次，月赠 5000 次，
   /// 另有 1500 请求/天限制），因此默认关闭，由用户显式开启。
   bool geminiWebSearch;

@@ -681,6 +681,7 @@ class ProviderService {
     required String inputPrompt,
     List<String> refPaths = const [],
     ModelCacheEntry? modelCache,
+    bool webSearchEnabled = false,
   }) async {
     if (cfg.key.trim().isEmpty) throw Exception('请先填写 ${id.label} 的 API Key');
     final chatModel = cfg.chatModel.trim();
@@ -713,7 +714,12 @@ class ProviderService {
       }
       userParts.add({'text': userText});
 
+      final tools = task == TaskKind.image
+          ? GeminiTools.forPromptOptimization(
+              prompt: inputPrompt, webSearchEnabled: webSearchEnabled)
+          : <Map<String, dynamic>>[];
       final payload = {
+        if (tools.isNotEmpty) 'tools': tools,
         'systemInstruction': {
           'parts': [
             {'text': sys}

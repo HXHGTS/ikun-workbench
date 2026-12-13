@@ -310,6 +310,8 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
         inputPrompt: raw,
         refPaths: useRefs ? List.of(_refPaths) : const [],
         modelCache: cache,
+        webSearchEnabled: state.platform == ProviderId.gemini &&
+            state.task == TaskKind.image && state.geminiWebSearch,
       );
       if (!mounted) return;
       setState(() {
@@ -408,12 +410,11 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
           priority: state.notifPriority,
           text: '图片生成中 · $model',
         );
-        // 官方自带工具：搜索接地按开关 + 模型支持；url_context 仅当提示词含链接
+        // 网页搜索与 URL 读取只用于提示词优化；生图阶段仅保留图片搜索。
         final tools = GeminiTools.decide(
           model: model,
           prompt: prompt,
-          webSearchEnabled:
-              state.platform == ProviderId.gemini && state.geminiWebSearch,
+          webSearchEnabled: false,
           imageSearchEnabled:
               state.platform == ProviderId.gemini && state.geminiImageSearch,
         );
@@ -433,7 +434,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
             n: state.n,
             apiMode: state.geminiMode,
             webSearch: tools.webSearch,
-            urlContext: tools.urlContext,
+            urlContext: false,
             imageSearch: tools.imageSearch,
           ),
         );
@@ -1111,15 +1112,15 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
             _lb(
               '官方工具',
               state.geminiWebSearch
-                  ? '· 联网检索按次计费（\$14/1000 次，月赠 5000）'
-                  : '· 提示词含链接时自动读取网页内容',
+                  ? '· 优化提示词时按需联网，可能产生搜索费用'
+                  : '· 点击优化时自动读取提示词中的链接',
             ),
             Wrap(
               spacing: 6,
               runSpacing: 6,
               children: [
                 _chip(
-                  label: '🔍 联网搜索',
+                  label: '🔍 优化时联网搜索',
                   on: state.geminiWebSearch,
                   onTap: () {
                     setState(() => state.geminiWebSearch = !state.geminiWebSearch);
@@ -1127,7 +1128,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
                   },
                 ),
                 _chip(
-                  label: '🖼️ 图搜参考',
+                  label: '🖼️ 生图时图搜参考',
                   on: state.geminiImageSearch,
                   onTap: () {
                     setState(() => state.geminiImageSearch = !state.geminiImageSearch);
@@ -1136,7 +1137,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
                 ),
                 if (GeminiTools.containsUrl(_promptCtrl.text))
                   _chip(
-                    label: '🔗 读网页（已检测到 '
+                    label: '🔗 优化时读网页（已检测到 '
                         '${GeminiTools.countUrls(_promptCtrl.text)} 个链接）',
                     on: true,
                     disabled: true,
@@ -1144,21 +1145,6 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
                   ),
               ],
             ),
-            if (state.geminiWebSearch &&
-                !GeminiTools.supportsWebSearch(
-                    _imgModelCtrl.text.trim().isEmpty
-                        ? state.curCfg.imgModel
-                        : _imgModelCtrl.text.trim()))
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(
-                  '⚠️ 当前模型不支持搜索接地，开关不会生效（如 gemini-2.5-flash-image）',
-                  style: TextStyle(
-                    color: const Color(0xFFFFC46B).withValues(alpha: 0.9),
-                    fontSize: 10.5,
-                  ),
-                ),
-              ),
             if (state.geminiImageSearch &&
                 !GeminiTools.supportsImageSearch(
                     _imgModelCtrl.text.trim().isEmpty

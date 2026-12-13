@@ -88,6 +88,15 @@ class GeminiTools {
         .length;
   }
 
+  /// 提示词优化专用：只在 Gemini 官方生图提示词优化时调用。
+  static List<Map<String, dynamic>> forPromptOptimization({
+    required String prompt,
+    required bool webSearchEnabled,
+  }) => forGenerateContent(
+        webSearch: webSearchEnabled,
+        urlContext: containsUrl(prompt),
+      );
+
   /// Interactions API 的 tools 数组。
   ///
   /// imageSearch 通过 `search_types` **数组**声明；
