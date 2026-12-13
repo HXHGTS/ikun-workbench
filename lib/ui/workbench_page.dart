@@ -1658,6 +1658,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
                                 ? ImageLightboxDialog(
                                     filePath: rec.filePath,
                                     title: meta,
+                                    sources: rec.sources,
                                     onSave: () async {
                                       final path = await _saveToAlbum(rec);
                                       _toast('✅ 已保存：$path');

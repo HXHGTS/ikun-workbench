@@ -29,10 +29,11 @@ class GeminiTools {
   /// 官方文档明确支持 Google 搜索接地的图像模型（小写比较）。
   ///
   /// 依据 Grounding with Google Search 的 Supported models 列表：
-  /// Gemini 3 Pro Image Preview / Gemini 3.1 Flash Image Preview /
-  /// Gemini Nano Banana 2.1 均在列。
+  /// Gemini Nano Banana 3 / Gemini Nano Banana 2.1 / Gemini 3 Pro Image /
+  /// Gemini 3.1 Flash Image 均在列。
   /// `gemini-2.5-flash-image` 已弃用且未列入，故不放行，避免 400。
   static const Set<String> searchCapableImageModels = <String>{
+    'gemini-nano-banana-3',
     'gemini-nano-banana-2.1',
     'gemini-3-pro-image',
     'gemini-3.1-flash-image',
@@ -65,7 +66,8 @@ class GeminiTools {
     if (searchCapableImageModels.contains(m)) return true;
     // 允许带后缀的变体（如 -preview），但明确排除已弃用的 2.5
     if (m.contains('2.5-flash-image')) return false;
-    return m.contains('nano-banana-2.1') ||
+    return m.contains('nano-banana-3') ||
+        m.contains('nano-banana-2.1') ||
         m.contains('3-pro-image') ||
         m.contains('3.1-flash-image');
   }

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import '../core/batch_response.dart';
 import '../core/gemini_tools.dart';
+import '../core/grounding_sources.dart';
 import '../core/models.dart';
 import '../core/prompt_optimizer.dart';
 import '../core/rust_bridge.dart';
@@ -835,6 +836,20 @@ class ProviderService {
     }
     final base = _cleanBase(cfg.baseUrl);
     final rawItems = <({String? b64, String? url, String mime})>[];
+    final groundingSources = <GroundingSource>[];
+
+    // 官方 Grounding with Google Image Search 的显示要求：必须给用户一个
+    // 指向「包含源图的网页」（sourceUri）的可点击链接，不能用图片直链替代。
+    void collectGrounding(dynamic body) {
+      final g = GroundingParser.parse(body);
+      for (final s in g.sources) {
+        final link = s.clickableUri ?? '';
+        if (link.isEmpty) continue;
+        if (groundingSources.any((x) => x.clickableUri == link)) continue;
+        groundingSources.add(s);
+      }
+    }
+
     dynamic lastBody;
     final u0 = await _usageTotal(id, cfg, proxy);
 
@@ -917,6 +932,7 @@ class ProviderService {
             throw Exception(_fmtErr(r));
           }
           lastBody = r.jsonBody;
+          collectGrounding(lastBody);
           // 只取 model_output 步骤里的图，跳过 thought 临时图与 input 回显
           final one = <({String? b64, String? url, String mime})>[];
           collectInteractionImages(lastBody, one);
@@ -1031,6 +1047,7 @@ class ProviderService {
             throw Exception(_fmtErr(r));
           }
           lastBody = r.jsonBody;
+          collectGrounding(lastBody);
           final cands = (lastBody as Map?)?['candidates'] as List? ?? [];
           for (final c in cands) {
             if (c is! Map) continue;
@@ -1265,6 +1282,7 @@ class ProviderService {
         mime: mime,
         costText: costTxt,
         createdAt: nowMs + i,
+        sources: groundingSources,
       ));
     }
     return out;
@@ -1372,7 +1390,9 @@ class ProviderService {
     if (res.isEmpty || res == 'custom') return null;
     if (m.contains('2.5-flash-image')) return null;
     if (m.contains('flash-lite-image')) return res == '1K' ? res : null;
-    // 2.1 与 Pro 同档：512 不在其文档支持列表内，传了会 400，故不发
+    // 官方明确：512 仅 Gemini 3.1 Flash Image 支持，
+    // Nano Banana 3 / Nano Banana 2.1 / Pro 传了都会 400，故不发。
+    if (m.contains('nano-banana-3')) return res == '512' ? null : res;
     if (m.contains('nano-banana-2.1')) return res == '512' ? null : res;
     if (m.contains('3-pro-image')) return res == '512' ? null : res;
     return res;

@@ -43,6 +43,19 @@ class MainActivity : FlutterActivity() {
                     "getSystemProxy" -> {
                         result.success(readSystemProxy())
                     }
+                    "openUrl" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        if (url.isEmpty()) {
+                            result.success(false)
+                        } else {
+                            try {
+                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.error("OPEN_URL", e.message ?: "open failed", null)
+                            }
+                        }
+                    }
                     "saveToGallery" -> {
                         val srcPath = call.argument<String>("filePath") ?: ""
                         val name = call.argument<String>("name") ?: "ikun_${System.currentTimeMillis()}.png"

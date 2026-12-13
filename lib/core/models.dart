@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'grounding_sources.dart';
 
 enum ProviderId {
   openrouter,
@@ -565,6 +566,10 @@ class MediaResult {
   final String costText;
   final int createdAt;
 
+  /// 图搜接地来源（仅 Gemini 官方生图且开启图搜时可能非空）。
+  /// 每条的 clickableUri 必须指向包含源图的网页，供 UI 做署名与直达。
+  final List<GroundingSource> sources;
+
   const MediaResult({
     required this.kind,
     required this.platform,
@@ -574,6 +579,7 @@ class MediaResult {
     required this.mime,
     required this.costText,
     required this.createdAt,
+    this.sources = const [],
   });
 }
 

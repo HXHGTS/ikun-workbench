@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
+import '../core/grounding_sources.dart';
+import '../core/rust_bridge.dart';
 import 'glass_widgets.dart';
 
 class ImageLightboxDialog extends StatelessWidget {
@@ -8,11 +10,16 @@ class ImageLightboxDialog extends StatelessWidget {
   final String title;
   final Future<void> Function()? onSave;
 
+  /// 图搜接地来源。官方要求：必须给出指向「包含源图的网页」的
+  /// 可点击链接（sourceUri），不得用图片直链或中间查看器替代。
+  final List<GroundingSource> sources;
+
   const ImageLightboxDialog({
     super.key,
     required this.filePath,
     required this.title,
     this.onSave,
+    this.sources = const [],
   });
 
   @override
@@ -73,6 +80,59 @@ class ImageLightboxDialog extends StatelessWidget {
               ],
             ),
           ),
+          if (sources.isNotEmpty)
+            Positioned(
+              left: 14,
+              right: 14,
+              bottom: 14,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.58),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.white.withValues(alpha: 0.16)),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      '图片来源（Google 图搜）',
+                      style: TextStyle(color: Colors.white70, fontSize: 11),
+                    ),
+                    const SizedBox(height: 6),
+                    for (final s in sources.take(5))
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => NativeBridge.openUrl(s.clickableUri ?? ''),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 3),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.link, color: Color(0xFF8A93FF), size: 15),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  (s.title == null || s.title!.isEmpty)
+                                      ? (s.clickableUri ?? '')
+                                      : '${s.title} · ${s.domain ?? Uri.tryParse(s.clickableUri ?? '')?.host ?? ''}',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Color(0xFF8A93FF),
+                                    fontSize: 12,
+                                    decoration: TextDecoration.underline,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
     );

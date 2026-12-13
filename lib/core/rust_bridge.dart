@@ -203,6 +203,32 @@ class NativeBridge {
     return const SystemProxyStatus(enabled: false, mode: 'none');
   }
 
+  /// 打开外部链接（图搜来源直达原网页）。
+  /// Android 走原生 ACTION_VIEW；Windows/macOS/Linux 走系统默认浏览器。
+  static Future<bool> openUrl(String url) async {
+    final u = url.trim();
+    if (u.isEmpty) return false;
+    try {
+      if (Platform.isAndroid) {
+        final ok = await _ch.invokeMethod<bool>('openUrl', {'url': u});
+        return ok ?? true;
+      }
+      if (Platform.isWindows) {
+        await Process.start('cmd', ['/c', 'start', '', u], runInShell: true);
+        return true;
+      }
+      if (Platform.isMacOS) {
+        await Process.start('open', [u]);
+        return true;
+      }
+      if (Platform.isLinux) {
+        await Process.start('xdg-open', [u]);
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   static Future<String> saveMediaToSystemAlbum({
     required String filePath,
     required String fileName,
