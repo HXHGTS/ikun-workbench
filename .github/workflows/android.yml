@@ -144,7 +144,17 @@ jobs:
 
       - name: Flutter pub get, analyze & test
         run: |
-          flutter pub get
+          for i in 1 2 3; do
+            if flutter pub get; then
+              break
+            fi
+            if [[ $i -eq 3 ]]; then
+              echo "ERROR: flutter pub get failed after 3 attempts"
+              exit 1
+            fi
+            echo "flutter pub get failed (attempt $i), retrying in $((i * 5))s..."
+            sleep $((i * 5))
+          done
           flutter analyze --no-fatal-infos
           flutter test
 
@@ -255,7 +265,17 @@ jobs:
           APP_VERSION: ${{ needs.version.outputs.app_version }}
           BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
         run: |
-          flutter pub get
+          $ErrorActionPreference = 'Stop'
+          $ok = $false
+          for ($i = 1; $i -le 3; $i++) {
+            flutter pub get
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            if ($i -lt 3) {
+              Write-Host "flutter pub get failed (attempt $i), retrying in $($i * 5)s..."
+              Start-Sleep -Seconds ($i * 5)
+            }
+          }
+          if (-not $ok) { throw "flutter pub get failed after 3 attempts" }
           flutter build windows --release --build-name="$env:APP_VERSION" --build-number="$env:BUILD_NUMBER"
 
       - name: Package Windows bundle
