@@ -20,16 +20,20 @@ void main() {
     expect(kAppBuildNumber, greaterThan(0));
   });
 
-  test('Gemini API mode defaults to interactions and survives serialization', () {
+  test('Gemini API mode defaults to sync and survives serialization', () {
     final st = WorkbenchState();
-    expect(st.geminiMode, GeminiApiMode.interactions);
+    expect(st.geminiMode, GeminiApiMode.sync);
 
     st.geminiMode = GeminiApiMode.batch;
     final restored = WorkbenchState.fromJsonMap(jsonDecode(st.toJsonString()) as Map<String, dynamic>);
     expect(restored.geminiMode, GeminiApiMode.batch);
 
-    // 旧存档没有该字段时回落官方推荐的 Interactions
+    // 旧存档没有该字段时回落同步；历史上的 interactions 也归一到同步
     final legacy = WorkbenchState.fromJsonMap(jsonDecode('{"platform":"gemini"}') as Map<String, dynamic>);
-    expect(legacy.geminiMode, GeminiApiMode.interactions);
+    expect(legacy.geminiMode, GeminiApiMode.sync);
+    final oldInteractions = WorkbenchState.fromJsonMap(
+      jsonDecode('{"platform":"gemini","geminiMode":"interactions"}') as Map<String, dynamic>,
+    );
+    expect(oldInteractions.geminiMode, GeminiApiMode.sync);
   });
 }

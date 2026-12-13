@@ -1012,7 +1012,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
               spacing: 6,
               runSpacing: 6,
               children: [
-                for (final m in GeminiApiMode.values)
+                for (final m in const [GeminiApiMode.sync, GeminiApiMode.batch])
                   _chip(
                     label: m.label,
                     on: state.geminiMode == m,

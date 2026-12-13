@@ -722,7 +722,9 @@ class ProviderService {
       if (task == TaskKind.image && urlCount > 20) {
         throw Exception('提示词包含 $urlCount 个网址，超过官方单次上限 20 个，请精简后再试');
       }
-      // 严禁采用异步：Gemini 提示词优化永远同步调用 :generateContent（不使用 batchGenerateContent 或 background 模式）
+      // 提示词优化固定走 :generateContent：优化用的是对话模型，
+      // 不能受生图接口模式自动切换（sync → Interactions）影响。
+      // 严禁采用异步：不使用 batchGenerateContent 或 background 模式。
       final userParts = <Map<String, dynamic>>[];
       if (useRefs) {
         for (final rp in refPaths) {
@@ -844,11 +846,16 @@ class ProviderService {
       }
     }
 
-    // 图搜来源依赖 generateContent 响应里的 groundingMetadata；
-    // 开启图搜时强制同步接口，避免 Interactions 模式拿不到来源、无法合规署名。
-    final apiMode = id == ProviderId.gemini && p.imageSearch
+    // 模式策略：
+    // - 图搜必须走 generateContent（该接口返回 groundingMetadata）；
+    // - 用户选「同步」且模型支持 Interactions 时，自动使用官方推荐的 Interactions；
+    // - 提示词优化不走这里，始终固定 generateContent（见 optimizePrompt）。
+    final autoInteractions = id == ProviderId.gemini &&
+        p.apiMode == GeminiApiMode.sync &&
+        GeminiTools.supportsInteractionsImage(p.model);
+    final apiMode = p.imageSearch
         ? GeminiApiMode.sync
-        : p.apiMode;
+        : (autoInteractions ? GeminiApiMode.interactions : p.apiMode);
     // Never spend money on a request that silently drops selected references.
     if (p.refPaths.isNotEmpty && id == ProviderId.gemini && p.model.toLowerCase().startsWith('imagen')) {
       throw Exception('Imagen 文生图接口不支持当前参考图输入，请改用 Gemini 图像模型或移除参考图');
@@ -998,6 +1005,9 @@ class ProviderService {
           if (imgCfg.isNotEmpty) 'imageConfig': imgCfg,
         };
         final rounds = p.n.clamp(1, 4);
+        // 官方标准组合：display_name 标识批次，metadata.key 标识单条请求；
+        // key 用「批次标签-序号」保证跨批次唯一，收图时可按 key 还原顺序。
+        final batchTag = 'ikun-${DateTime.now().millisecondsSinceEpoch}';
         final requests = List<Map<String, dynamic>>.generate(
           rounds,
           (i) => {
@@ -1007,13 +1017,12 @@ class ProviderService {
               ],
               'generationConfig': genCfg,
             },
-            // 官方用 metadata.key 关联输入与输出，便于逐条定位失败
-            'metadata': {'key': 'ikun-$i'},
+            'metadata': {'key': '$batchTag-$i'},
           },
         );
         final body = {
           'batch': {
-            'display_name': 'ikun-${DateTime.now().millisecondsSinceEpoch}',
+            'display_name': batchTag,
             'input_config': {
               'requests': {'requests': requests}
             },
@@ -1441,6 +1450,17 @@ class ProviderService {
     return ((res == '1080p' || res == '4k') ? 8 : d).toString();
   }
 
+  /// Omni 官方建议先靠自然语言推断模式，task 仅作 fallback。
+  /// 只在输入数量明确指向某种模式时下发：
+  /// - 1 张图 → image_to_video
+  /// - ≥3 张图 → reference_to_video
+  /// - 0 张（文生视频）或 2 张（官方首尾帧插值）→ 不下发，交给模型推断
+  static String? _omniTaskFor(int imageCount) {
+    if (imageCount == 1) return 'image_to_video';
+    if (imageCount >= 3) return 'reference_to_video';
+    return null;
+  }
+
   /// 只从 Interactions 的 model_output 步骤取图，跳过 thought（思考过程生成的临时图）。
   static void collectInteractionImages(
     dynamic body,
@@ -1613,9 +1633,11 @@ class ProviderService {
         if (p.ratio == '16:9' || p.ratio == '9:16') 'aspect_ratio': p.ratio,
         if (p.res == '360p' || p.res == '720p' || p.res == '1080p' || p.res == '4k')
           'resolution': p.res,
-        // Omni 官方范围 3–15 秒；不填时用官方默认 10 秒
-        if (p.dur.isNotEmpty) 'duration': '${(int.tryParse(p.dur) ?? 10).clamp(3, 15)}s',
+        // Omni 官方范围 3–15 秒；首尾帧插值（2 张图）限制 3–10 秒
+        if (p.dur.isNotEmpty)
+          'duration': '${(int.tryParse(p.dur) ?? 10).clamp(3, p.refPaths.length == 2 ? 10 : 15)}s',
       };
+      final omniTask = _omniTaskFor(p.refPaths.length);
       final body = <String, dynamic>{
         'model': p.model,
         'input': input,
@@ -1623,9 +1645,9 @@ class ProviderService {
         'background': true,
         'store': true,
         'stream': false,
-        if (p.refPaths.isNotEmpty)
+        if (omniTask != null)
           'generation_config': {
-            'video_config': {'task': 'image_to_video'}
+            'video_config': {'task': omniTask}
           },
       };
       final r = await RustHttpClient.request(

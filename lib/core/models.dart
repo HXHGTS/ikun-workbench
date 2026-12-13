@@ -51,7 +51,9 @@ enum ProxyMode {
       };
 }
 
-/// Gemini 官方的请求模式：同步、Interactions、Batch 异步。
+/// Gemini 官方的请求模式：同步（自动选择接口）与 Batch 异步。
+/// [interactions] 仅保留为内部值，不再作为独立选项在 UI 列出：
+/// 选择「同步」时，支持的图像模型会自动使用 Interactions API。
 enum GeminiApiMode {
   sync,
   interactions,
@@ -64,17 +66,16 @@ enum GeminiApiMode {
       };
 
   String get hint => switch (this) {
-        GeminiApiMode.sync => 'generateContent，立刻返回',
-        GeminiApiMode.interactions => 'Interactions API，官方新接口',
+        GeminiApiMode.sync => '按模型自动选择 generateContent / Interactions，立刻返回',
+        GeminiApiMode.interactions => 'Interactions API（内部自动选择）',
         GeminiApiMode.batch => '5 折异步，到点喊你打开 App 试收',
       };
 
   static GeminiApiMode tryParse(String? raw) {
-    for (final v in values) {
-      if (v.name == raw) return v;
-    }
-    // 新存档 / 旧存档缺失该字段时，默认走官方推荐的 Interactions API
-    return GeminiApiMode.interactions;
+    if (raw == GeminiApiMode.batch.name) return GeminiApiMode.batch;
+    // Interactions 不再单独列出；旧存档归一到同步，
+    // 由生图逻辑按模型能力自动决定是否使用 Interactions。
+    return GeminiApiMode.sync;
   }
 }
 
@@ -320,7 +321,7 @@ class WorkbenchState {
     this.optimizeLang = PromptLang.zh,
     this.notifEnabled = true,
     this.notifPriority = 'default',
-    this.geminiMode = GeminiApiMode.interactions,
+    this.geminiMode = GeminiApiMode.sync,
     this.batchReminderHours = 24.0,
     this.geminiWebSearch = false,
     this.geminiImageSearch = false,

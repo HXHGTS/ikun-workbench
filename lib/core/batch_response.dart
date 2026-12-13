@@ -74,6 +74,13 @@ class BatchResponseParser {
     return s;
   }
 
+  /// 提取 metadata.key 末尾序号（如 `ikun-1712-3` → 3）。
+  static int? _keyIndex(String? key) {
+    if (key == null || key.isEmpty) return null;
+    final m = RegExp(r'(\d+)$').firstMatch(key);
+    return m == null ? null : int.tryParse(m.group(1)!);
+  }
+
   /// 解析一次 `GET /v1beta/batches/{id}` 的响应体。
   static BatchOperationResult parse(dynamic body) {
     if (body is! Map) {
@@ -119,8 +126,22 @@ class BatchResponseParser {
 
     final images = <BatchImageRef>[];
     final errors = <String>[];
+
+    // 官方标准：每条内联请求可带 metadata.key，响应会原样回传。
+    // 若服务端乱序返回，按 key 末尾序号排序，保证图片顺序与请求一致。
+    final ordered = <({Map item, String? key})>[];
     for (final item in items ?? const <dynamic>[]) {
       if (item is! Map) continue;
+      final meta = item['metadata'];
+      final key = meta is Map ? meta['key']?.toString() : null;
+      ordered.add((item: item, key: key));
+    }
+    if (ordered.isNotEmpty && ordered.every((e) => _keyIndex(e.key) != null)) {
+      ordered.sort((a, b) => _keyIndex(a.key)!.compareTo(_keyIndex(b.key)!));
+    }
+
+    for (final e in ordered) {
+      final item = e.item;
       final err = item['error'];
       if (err != null) {
         final msg = err is Map ? (err['message'] ?? err.toString()) : err;

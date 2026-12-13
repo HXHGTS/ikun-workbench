@@ -72,6 +72,16 @@ class GeminiTools {
         m.contains('3.1-flash-image');
   }
 
+  /// 该图像模型能否走 Interactions API。
+  /// Imagen 只支持 :predict；Nano Banana / Gemini 图像模型均支持。
+  static bool supportsInteractionsImage(String model) {
+    final m = model.trim().toLowerCase();
+    if (m.isEmpty || m.startsWith('imagen')) return false;
+    return m.contains('nano-banana') ||
+        m.contains('-image') ||
+        m.contains('gemini-image');
+  }
+
   /// 只验证 URL 语法，不代表目标可访问、可信或存在。
   static List<String> validHttpUrls(String text) {
     final result = <String>[];

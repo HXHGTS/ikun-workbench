@@ -32,8 +32,8 @@ void main() {
     expect(e.count, 3);
   });
 
-  test('geminiMode persists and defaults to interactions', () {
-    expect(WorkbenchState().geminiMode, GeminiApiMode.interactions);
+  test('geminiMode persists and defaults to sync', () {
+    expect(WorkbenchState().geminiMode, GeminiApiMode.sync);
     final st = WorkbenchState()..geminiMode = GeminiApiMode.batch;
     final back = WorkbenchState.fromJsonMap(
       jsonDecode(st.toJsonString()) as Map<String, dynamic>,
