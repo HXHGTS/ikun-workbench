@@ -297,7 +297,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
     }
     setState(() => _optimizing = true);
     try {
-      final improved = await ProviderService.optimizePrompt(
+      var improved = await ProviderService.optimizePrompt(
         id: state.platform,
         cfg: state.curCfg,
         proxy: state.proxy,
@@ -309,6 +309,12 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
         webSearchEnabled: state.platform == ProviderId.gemini &&
             state.task == TaskKind.image && state.geminiWebSearch,
       );
+      if (state.platform == ProviderId.gemini && state.task == TaskKind.image && state.geminiImageSearch) {
+        final missing = GeminiTools.validHttpUrls(raw)
+            .where((url) => !improved.contains(url))
+            .toList();
+        if (missing.isNotEmpty) improved = '$improved\n${missing.join('\n')}';
+      }
       if (!mounted) return;
       setState(() {
         _prevPromptForUndo = raw;
@@ -366,6 +372,20 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
       _toast('提示词不能为空', isErr: true);
       return;
     }
+    if (state.platform == ProviderId.gemini && state.task == TaskKind.image && state.geminiImageSearch) {
+      if (GeminiTools.validHttpUrls(prompt).isEmpty) {
+        _toast('图搜参考需要提示词中包含合法的 http:// 或 https:// 网址', isErr: true);
+        return;
+      }
+      if (state.geminiMode == GeminiApiMode.batch) {
+        _toast('Batch 模式不支持图搜参考，请切换同步或 Interactions 模式', isErr: true);
+        return;
+      }
+      if (!GeminiTools.supportsImageSearch(model)) {
+        _toast('当前生图模型不支持图搜参考，请更换模型或关闭图搜', isErr: true);
+        return;
+      }
+    }
     if (state.task == TaskKind.image && state.transparent) {
       prompt += '。Fully transparent background (alpha channel), no backdrop, subject isolated on transparency.';
     }
@@ -405,6 +425,14 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
           priority: state.notifPriority,
           text: '图片生成中 · $model',
         );
+        // 网页搜索与 URL 读取只用于提示词优化；生图阶段仅保留图片搜索。
+        final tools = GeminiTools.decide(
+          model: model,
+          prompt: prompt,
+          webSearchEnabled: false,
+          imageSearchEnabled:
+              state.platform == ProviderId.gemini && state.geminiImageSearch,
+        );
         final list = await ProviderService.generateImages(
           id: state.platform,
           cfg: cfg,
@@ -420,6 +448,9 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
             transparent: state.transparent,
             n: state.n,
             apiMode: state.geminiMode,
+            webSearch: tools.webSearch,
+            urlContext: false,
+            imageSearch: tools.imageSearch,
           ),
         );
         for (final rec in list) {
@@ -1011,6 +1042,18 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
                     _save();
                   },
                 ),
+                _chip(
+                  label: '🖼️ 生图时图搜参考',
+                  on: state.geminiImageSearch,
+                  onTap: () {
+                    if (!state.geminiImageSearch && GeminiTools.validHttpUrls(_promptCtrl.text).isEmpty) {
+                      _toast('请先在提示词中填写合法的 http:// 或 https:// 网址', isErr: true);
+                      return;
+                    }
+                    setState(() => state.geminiImageSearch = !state.geminiImageSearch);
+                    _save();
+                  },
+                ),
                 if (GeminiTools.containsUrl(_promptCtrl.text))
                   _chip(
                     label: '🔗 优化时读网页（已检测到 '
@@ -1021,6 +1064,22 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
                   ),
               ],
             ),
+            if (state.geminiImageSearch &&
+                !GeminiTools.supportsImageSearch(
+                    _imgModelCtrl.text.trim().isEmpty
+                        ? state.curCfg.imgModel
+                        : _imgModelCtrl.text.trim()))
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  '⚠️ 图搜参考仅支持 gemini-nano-banana-3 / 2.1 / 3.1-flash-image，'
+                  '当前模型不会生效',
+                  style: TextStyle(
+                    color: const Color(0xFFFFC46B).withValues(alpha: 0.9),
+                    fontSize: 10.5,
+                  ),
+                ),
+              ),
           ],
           _lb('提示词 Prompt', state.task == TaskKind.image ? '（支持添加最多 4 张参考图）' : '（参考图=首帧/尾帧）'),
           Stack(
@@ -1034,7 +1093,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
                   contentPadding: const EdgeInsets.fromLTRB(12, 10, 48, 12),
                 ),
                 onChanged: (v) {
-                  state.prompt = v;
+                  setState(() => state.prompt = v);
                   _save();
                 },
               ),

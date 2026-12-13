@@ -20,6 +20,15 @@ class GenImageParams {
   final int n;
   final GeminiApiMode apiMode;
 
+  /// 是否允许模型联网检索（Google 搜索接地）。按次计费，默认关。
+  final bool webSearch;
+
+  /// 是否挂 url_context（prompt 含链接时才为 true）。
+  final bool urlContext;
+
+  /// 是否启用图片搜索接地（仅部分 Preview 模型支持）。
+  final bool imageSearch;
+
   const GenImageParams({
     required this.model,
     required this.prompt,
@@ -31,6 +40,9 @@ class GenImageParams {
     required this.transparent,
     required this.n,
     this.apiMode = GeminiApiMode.sync,
+    this.webSearch = false,
+    this.urlContext = false,
+    this.imageSearch = false,
   });
 }
 
@@ -799,6 +811,17 @@ class ProviderService {
     required ProxySettings proxy,
     required GenImageParams p,
   }) async {
+    if (id == ProviderId.gemini && p.imageSearch) {
+      if (GeminiTools.validHttpUrls(p.prompt).isEmpty) {
+        throw Exception('图搜参考需要提示词中包含合法的 http:// 或 https:// 网址');
+      }
+      if (p.apiMode == GeminiApiMode.batch) {
+        throw Exception('Batch 模式不支持图搜参考');
+      }
+      if (!GeminiTools.supportsImageSearch(p.model)) {
+        throw Exception('当前生图模型不支持图搜参考');
+      }
+    }
     // Never spend money on a request that silently drops selected references.
     if (p.refPaths.isNotEmpty && id == ProviderId.gemini && p.model.toLowerCase().startsWith('imagen')) {
       throw Exception('Imagen 文生图接口不支持当前参考图输入，请改用 Gemini 图像模型或移除参考图');
@@ -864,12 +887,18 @@ class ProviderService {
         if (p.ratio.isNotEmpty && p.ratio != 'custom') rf['aspect_ratio'] = p.ratio;
         final iSize = geminiImageSize(p.model, p.res);
         if (iSize != null) rf['image_size'] = iSize;
+        final tools = GeminiTools.forInteraction(
+          webSearch: p.webSearch,
+          urlContext: p.urlContext,
+          imageSearch: p.imageSearch,
+        );
         final body = <String, dynamic>{
           'model': p.model,
           'input': input,
           'response_format': rf,
           'store': true,
           'stream': false,
+          if (tools.isNotEmpty) 'tools': tools,
         };
 
         final rounds = p.n.clamp(1, 4);
@@ -974,11 +1003,17 @@ class ProviderService {
           'responseModalities': ['TEXT', 'IMAGE'],
           if (imgCfg.isNotEmpty) 'imageConfig': imgCfg,
         };
+        final tools = GeminiTools.forGenerateContent(
+          webSearch: p.webSearch,
+          urlContext: p.urlContext,
+          imageSearch: p.imageSearch,
+        );
         final body = {
           'contents': [
             {'role': 'user', 'parts': parts}
           ],
           'generationConfig': genCfg,
+          if (tools.isNotEmpty) 'tools': tools,
         };
 
         final rounds = p.n.clamp(1, 4);

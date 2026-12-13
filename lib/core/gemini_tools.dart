@@ -70,6 +70,32 @@ class GeminiTools {
         m.contains('3.1-flash-image');
   }
 
+  /// 只验证 URL 语法，不代表目标可访问、可信或存在。
+  static List<String> validHttpUrls(String text) {
+    final result = <String>[];
+    final pattern = RegExp(r'https?://[^\s<>"\u4e00-\u9fff]+', caseSensitive: false);
+    for (final match in pattern.allMatches(text)) {
+      final value = match.group(0)!.replaceFirst(RegExp(r'[，。！？、；：,.!?;:）)】\]]+$'), '');
+      final uri = Uri.tryParse(value);
+      if (uri == null || !uri.hasAuthority || uri.host.isEmpty ||
+          (uri.scheme.toLowerCase() != 'http' && uri.scheme.toLowerCase() != 'https') ||
+          uri.userInfo.isNotEmpty) continue;
+      final host = uri.host;
+      if (!host.contains(':')) {
+        final labels = host.split('.');
+        if (labels.any((label) => label.isEmpty ||
+            !RegExp(r'^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$').hasMatch(label))) continue;
+      }
+      try {
+        if (uri.hasPort && (uri.port < 1 || uri.port > 65535)) continue;
+      } on FormatException {
+        continue;
+      }
+      result.add(value);
+    }
+    return result;
+  }
+
   /// prompt 里是否出现了 http(s) 链接（决定要不要挂 url_context）。
   ///
   /// 官方限制：单次最多分析 20 个 URL；不支持 YouTube、Google Workspace、

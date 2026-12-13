@@ -5,6 +5,14 @@ import 'package:ikun_workbench/core/prompt_optimizer.dart';
 import 'package:ikun_workbench/services/providers.dart';
 
 void main() {
+  test('图搜网址门禁只接受语法合法的 HTTP(S) 网址', () {
+    expect(GeminiTools.validHttpUrls('没有网址 https:// ftp://example.com'), isEmpty);
+    expect(GeminiTools.validHttpUrls('https://. https://-bad.example'), isEmpty);
+    expect(GeminiTools.validHttpUrls('参考 https://example.com/a 和 http://example.org/x。'),
+        ['https://example.com/a', 'http://example.org/x']);
+    expect(GeminiTools.validHttpUrls('https://user:pass@example.com'), isEmpty);
+  });
+
   test('Gemini optimization tools respect search switch and detect URLs', () {
     expect(GeminiTools.forPromptOptimization(prompt: '画一只猫', webSearchEnabled: false), isEmpty);
     final search = GeminiTools.forPromptOptimization(prompt: '画东京塔', webSearchEnabled: true);
