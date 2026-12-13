@@ -33,7 +33,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
   late TextEditingController _portCtrl;
   late TextEditingController _userCtrl;
   late TextEditingController _passCtrl;
-  bool _exportKeys = true;
+  bool _exportKeys = false;
   String? _sysProxyInfo;
   bool _testingNet = false;
   String? _netTestResult;

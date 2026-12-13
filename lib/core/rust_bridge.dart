@@ -407,6 +407,49 @@ class RustHttpClient {
     List<MultipartUploadFile>? multipartFiles,
     int timeoutMs = 180000,
   }) async {
+    // 429 一律可重试（请求未被执行）；5xx 只对幂等的 GET 重试，
+    // 避免 POST 在服务端已受理但响应丢失时重复创建任务/重复计费。
+    const maxRetries = 3;
+    for (var attempt = 0; ; attempt++) {
+      final r = await _requestOnce(
+        method: method,
+        url: url,
+        proxy: proxy,
+        headers: headers,
+        body: body,
+        multipartFields: multipartFields,
+        multipartFiles: multipartFiles,
+        timeoutMs: timeoutMs,
+      );
+      final retryable = r.status == 429 || (method == 'GET' && r.status >= 500);
+      if (!retryable || attempt >= maxRetries) return r;
+
+      final retryAfter = int.tryParse(_headerValue(r.headers, 'retry-after') ?? '');
+      final waitMs = retryAfter != null
+          ? (retryAfter * 1000).clamp(500, 30000).toInt()
+          : (1000 * (1 << attempt)).clamp(1000, 16000).toInt();
+      await Future.delayed(Duration(milliseconds: waitMs));
+    }
+  }
+
+  /// header 名大小写不敏感（Rust 侧返回的大小写不保证）。
+  static String? _headerValue(Map<String, String> headers, String name) {
+    for (final e in headers.entries) {
+      if (e.key.toLowerCase() == name) return e.value;
+    }
+    return null;
+  }
+
+  static Future<RustHttpResponse> _requestOnce({
+    required String method,
+    required String url,
+    required ProxySettings proxy,
+    Map<String, String> headers = const {},
+    String? body,
+    Map<String, String>? multipartFields,
+    List<MultipartUploadFile>? multipartFiles,
+    int timeoutMs = 180000,
+  }) async {
     final proxyPayload = await _resolveProxyPayload(proxy);
     final reqJson = jsonEncode({
       'method': method,

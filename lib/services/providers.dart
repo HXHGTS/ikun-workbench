@@ -127,8 +127,8 @@ class ProviderService {
 
   static const resList = ['', '720p', '1080p', '2K', '4K', '8K', 'custom'];
   static const orVidRes = ['720p', '1080p', '4K'];
-  static const geminiImgRes = ['', '512', '1K', '2K', '4K'];
-  static const geminiVidRes = ['', '720p', '1080p'];
+  static const geminiImgRes = ['', '512', '1K', '2K', '4K', '8K'];
+  static const geminiVidRes = ['', '360p', '720p', '1080p', '4k'];
 
   static const _resPx = {
     '720p': 1280,
@@ -257,7 +257,7 @@ class ProviderService {
       if (id == ProviderId.gemini) {
         return const ResCapabilities(
           geminiVidRes,
-          'Gemini Omni Flash 支持默认 / 720p / 1080p（官方 API）',
+          'Gemini Omni Flash 支持 360p / 720p / 1080p / 4k；Veo 支持 720p / 1080p / 4k（1080p/4k 限 8 秒）',
         );
       }
       return const ResCapabilities(resList, '以 宽x高 提交，超档位由上游校验');
@@ -270,9 +270,24 @@ class ProviderService {
         if (m.contains('2.5-flash-image')) {
           return const ResCapabilities([''], 'gemini-2.5-flash-image 仅支持默认 1K 档位');
         }
+        if (m.contains('flash-lite-image')) {
+          return const ResCapabilities(['', '1K'], 'Gemini 3.1 Flash Lite Image 仅支持 1K');
+        }
+        if (m.contains('nano-banana-3')) {
+          return const ResCapabilities(
+            ['', '1K', '2K', '4K', '8K'],
+            'Nano Banana 3 支持 1K / 2K / 4K / 8K（官方 imageSize）',
+          );
+        }
+        if (m.contains('nano-banana-2.1') || m.contains('3-pro-image')) {
+          return const ResCapabilities(
+            ['', '1K', '2K', '4K'],
+            '支持 1K / 2K / 4K（官方 imageSize）',
+          );
+        }
         if (m.contains('3.1-flash-image')) {
           return const ResCapabilities(
-            geminiImgRes,
+            ['', '512', '1K', '2K', '4K'],
             '支持 512 / 1K / 2K / 4K（Gemini 官方 imageSize）',
           );
         }
@@ -702,13 +717,18 @@ class ProviderService {
 
     String out = '';
     if (id == ProviderId.gemini) {
+      // 官方 URL context 单次最多处理 20 个 URL，超了直接提示，别让请求白跑。
+      final urlCount = GeminiTools.countUrls(inputPrompt);
+      if (task == TaskKind.image && urlCount > 20) {
+        throw Exception('提示词包含 $urlCount 个网址，超过官方单次上限 20 个，请精简后再试');
+      }
       // 严禁采用异步：Gemini 提示词优化永远同步调用 :generateContent（不使用 batchGenerateContent 或 background 模式）
       final userParts = <Map<String, dynamic>>[];
       if (useRefs) {
         for (final rp in refPaths) {
           final f = await _readFileB64(rp);
           userParts.add({
-            'inline_data': {'mime_type': f.mime, 'data': f.b64}
+            'inlineData': {'mimeType': f.mime, 'data': f.b64}
           });
         }
       }
@@ -823,6 +843,12 @@ class ProviderService {
         throw Exception('当前生图模型不支持图搜参考');
       }
     }
+
+    // 图搜来源依赖 generateContent 响应里的 groundingMetadata；
+    // 开启图搜时强制同步接口，避免 Interactions 模式拿不到来源、无法合规署名。
+    final apiMode = id == ProviderId.gemini && p.imageSearch
+        ? GeminiApiMode.sync
+        : p.apiMode;
     // Never spend money on a request that silently drops selected references.
     if (p.refPaths.isNotEmpty && id == ProviderId.gemini && p.model.toLowerCase().startsWith('imagen')) {
       throw Exception('Imagen 文生图接口不支持当前参考图输入，请改用 Gemini 图像模型或移除参考图');
@@ -831,7 +857,7 @@ class ProviderService {
       throw Exception('AIHubMix 当前模型接口仅支持一张参考图，请只保留一张或更换模型');
     }
     // Imagen 是 :predict 专用模型，Interactions API 不支持
-    if (p.apiMode == GeminiApiMode.interactions && p.model.toLowerCase().startsWith('imagen')) {
+    if (apiMode == GeminiApiMode.interactions && p.model.toLowerCase().startsWith('imagen')) {
       throw Exception('Imagen 不支持 Interactions API，请改用 Gemini 图像模型（如 gemini-nano-banana-2.1 / gemini-3-pro-image）');
     }
     final base = _cleanBase(cfg.baseUrl);
@@ -885,7 +911,7 @@ class ProviderService {
             ));
           }
         }
-      } else if (p.apiMode == GeminiApiMode.interactions) {
+      } else if (apiMode == GeminiApiMode.interactions) {
         // Interactions API（官方新接口，同步返回）
         //
         // 官方明确：单次调用只返回 1 张图，没有 candidate_count / number_of_images
@@ -902,6 +928,11 @@ class ProviderService {
         if (p.ratio.isNotEmpty && p.ratio != 'custom') rf['aspect_ratio'] = p.ratio;
         final iSize = geminiImageSize(p.model, p.res);
         if (iSize != null) rf['image_size'] = iSize;
+        // 官方透明背景参数：仅 Gemini Nano Banana 3（v1beta）支持
+        if (p.transparent && p.model.toLowerCase().contains('nano-banana-3')) {
+          rf['background'] = 'transparent';
+          rf['mime_type'] = 'image/png';
+        }
         final tools = GeminiTools.forInteraction(
           webSearch: p.webSearch,
           urlContext: p.urlContext,
@@ -943,7 +974,7 @@ class ProviderService {
         if (rawItems.isEmpty) {
           throw Exception('Interactions 未返回图片，可能被安全策略拦截或模型未产出');
         }
-      } else if (p.apiMode == GeminiApiMode.batch) {
+      } else if (apiMode == GeminiApiMode.batch) {
         // Batch API：只提交、不轮询。任务落库后由 24h 定时任务取回。
         // 口径铁律：Batch 只走 Gemini 官方接口，端点写死，不读本地 baseUrl。
         if (cfg.key.trim().isEmpty) {
@@ -953,7 +984,7 @@ class ProviderService {
         for (final rp in p.refPaths) {
           final f = await _readFileB64(rp);
           parts.add({
-            'inline_data': {'mime_type': f.mime, 'data': f.b64}
+            'inlineData': {'mimeType': f.mime, 'data': f.b64}
           });
         }
         parts.add({'text': p.prompt});
@@ -963,19 +994,21 @@ class ProviderService {
         final iSize = geminiImageSize(p.model, p.res);
         if (iSize != null) imgCfg['imageSize'] = iSize;
         final genCfg = <String, dynamic>{
-          'responseModalities': ['TEXT', 'IMAGE'],
+          'responseModalities': ['IMAGE'],
           if (imgCfg.isNotEmpty) 'imageConfig': imgCfg,
         };
         final rounds = p.n.clamp(1, 4);
         final requests = List<Map<String, dynamic>>.generate(
           rounds,
-          (_) => {
+          (i) => {
             'request': {
               'contents': [
                 {'role': 'user', 'parts': parts}
               ],
               'generationConfig': genCfg,
-            }
+            },
+            // 官方用 metadata.key 关联输入与输出，便于逐条定位失败
+            'metadata': {'key': 'ikun-$i'},
           },
         );
         final body = {
@@ -1006,7 +1039,7 @@ class ProviderService {
         for (final rp in p.refPaths) {
           final f = await _readFileB64(rp);
           parts.add({
-            'inline_data': {'mime_type': f.mime, 'data': f.b64}
+            'inlineData': {'mimeType': f.mime, 'data': f.b64}
           });
         }
         parts.add({'text': p.prompt});
@@ -1016,7 +1049,7 @@ class ProviderService {
         final iSize = geminiImageSize(p.model, p.res);
         if (iSize != null) imgCfg['imageSize'] = iSize;
         final genCfg = <String, dynamic>{
-          'responseModalities': ['TEXT', 'IMAGE'],
+          'responseModalities': ['IMAGE'],
           if (imgCfg.isNotEmpty) 'imageConfig': imgCfg,
         };
         final tools = GeminiTools.forGenerateContent(
@@ -1389,6 +1422,8 @@ class ProviderService {
     final m = model.toLowerCase();
     if (res.isEmpty || res == 'custom') return null;
     if (m.contains('2.5-flash-image')) return null;
+    // 官方明确：8K 仅 Gemini Nano Banana 3 支持
+    if (res == '8K') return m.contains('nano-banana-3') ? res : null;
     if (m.contains('flash-lite-image')) return res == '1K' ? res : null;
     // 官方明确：512 仅 Gemini 3.1 Flash Image 支持，
     // Nano Banana 3 / Nano Banana 2.1 / Pro 传了都会 400，故不发。
@@ -1396,6 +1431,14 @@ class ProviderService {
     if (m.contains('nano-banana-2.1')) return res == '512' ? null : res;
     if (m.contains('3-pro-image')) return res == '512' ? null : res;
     return res;
+  }
+
+  /// Veo 官方 durationSeconds 只接受 "4"/"6"/"8"；
+  /// 1080p / 4k 必须 8 秒。
+  static String _veoDuration(String raw, String res) {
+    final v = int.tryParse(raw) ?? 8;
+    final d = v <= 4 ? 4 : (v <= 6 ? 6 : 8);
+    return ((res == '1080p' || res == '4k') ? 8 : d).toString();
   }
 
   /// 只从 Interactions 的 model_output 步骤取图，跳过 thought（思考过程生成的临时图）。
@@ -1534,10 +1577,11 @@ class ProviderService {
             inst['lastFrame'] = {'mimeType': f2.mime, 'bytesBase64Encoded': f2.b64};
           }
         }
+        final veoRes = (p.res == '720p' || p.res == '1080p' || p.res == '4k') ? p.res : '';
         final params = <String, dynamic>{
           if (p.ratio == '16:9' || p.ratio == '9:16') 'aspectRatio': p.ratio,
-          if (p.res == '720p' || p.res == '1080p') 'resolution': p.res,
-          if (p.dur.isNotEmpty) 'durationSeconds': int.tryParse(p.dur) ?? 8,
+          if (veoRes.isNotEmpty) 'resolution': veoRes,
+          'durationSeconds': _veoDuration(p.dur, veoRes),
         };
         final r = await RustHttpClient.request(
           method: 'POST',
@@ -1567,8 +1611,10 @@ class ProviderService {
         'type': 'video',
         'delivery': 'uri',
         if (p.ratio == '16:9' || p.ratio == '9:16') 'aspect_ratio': p.ratio,
-        if (p.res == '720p' || p.res == '1080p' || p.res == '360p') 'resolution': p.res,
-        if (p.dur.isNotEmpty) 'duration': '${int.tryParse(p.dur) ?? 5}s',
+        if (p.res == '360p' || p.res == '720p' || p.res == '1080p' || p.res == '4k')
+          'resolution': p.res,
+        // Omni 官方范围 3–15 秒；不填时用官方默认 10 秒
+        if (p.dur.isNotEmpty) 'duration': '${(int.tryParse(p.dur) ?? 10).clamp(3, 15)}s',
       };
       final body = <String, dynamic>{
         'model': p.model,
@@ -1708,12 +1754,20 @@ class ProviderService {
 
     if (job.mode == 'gemini_interactions') {
       final st = b['status']?.toString() ?? 'in_progress';
-      if (st == 'failed' || st == 'cancelled') {
+      if (st == 'failed' || st == 'cancelled' || st == 'incomplete') {
         final errs = b['errors'] as List?;
         final errMsg = (errs != null && errs.isNotEmpty && errs.first is Map)
             ? (errs.first as Map)['message']?.toString()
-            : '任务失败';
+            : (st == 'incomplete' ? '任务结束但结果不完整' : '任务失败');
         return VideoPollResult(status: 'failed', error: errMsg);
+      }
+      // 官方还有 requires_action / requires_continuation 两种需要继续请求的终态；
+      // 当前客户端未实现续跑，直接按失败收口，避免无限 pending。
+      if (st == 'requires_action' || st == 'requires_continuation') {
+        return VideoPollResult(
+          status: 'failed',
+          error: '任务需要继续请求（$st），当前版本未实现自动续跑',
+        );
       }
       if (st != 'completed') return VideoPollResult(status: st);
 

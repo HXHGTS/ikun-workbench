@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -9,7 +10,12 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'models.dart';
 
 class AppStorage {
+  /// 旧版明文配置键：仅用于一次性迁移与兼容回退。
   static const _prefsKey = 'ikun_workbench.v2';
+
+  /// 安全存储键（Android Keystore / Windows DPAPI 加密）。
+  static const _secureKey = 'ikun_workbench.v2.secure';
+  static final _secure = FlutterSecureStorage();
   static const int maxHistory = 120;
 
   static Database? _db;
@@ -59,23 +65,52 @@ class AppStorage {
   }
 
   static Future<WorkbenchState> loadState() async {
+    // 1) 优先读安全存储（含 API Key，系统级加密）
+    try {
+      final raw = await _secure.read(key: _secureKey);
+      if (raw != null && raw.isNotEmpty) {
+        final map = jsonDecode(raw) as Map<String, dynamic>;
+        return WorkbenchState.fromJsonMap(map);
+      }
+    } catch (_) {}
+
+    // 2) 旧版明文配置：读到后立即迁移到安全存储，并清掉明文副本
     try {
       final sp = await SharedPreferences.getInstance();
       final raw = sp.getString(_prefsKey);
       if (raw == null || raw.isEmpty) return WorkbenchState();
       final map = jsonDecode(raw) as Map<String, dynamic>;
-      return WorkbenchState.fromJsonMap(map);
+      final state = WorkbenchState.fromJsonMap(map);
+      try {
+        await _secure.write(key: _secureKey, value: raw);
+        await sp.remove(_prefsKey);
+      } catch (_) {}
+      return state;
     } catch (_) {
       return WorkbenchState();
     }
   }
 
   static Future<void> saveState(WorkbenchState state) async {
-    final sp = await SharedPreferences.getInstance();
-    await sp.setString(_prefsKey, state.toJsonString(includeKeys: true));
+    final raw = state.toJsonString(includeKeys: true);
+    try {
+      await _secure.write(key: _secureKey, value: raw);
+      // 成功写入安全存储后，清掉历史明文副本
+      try {
+        final sp = await SharedPreferences.getInstance();
+        await sp.remove(_prefsKey);
+      } catch (_) {}
+    } catch (_) {
+      // 安全存储不可用（如测试环境 / 极端设备）时回退，保证功能不中断
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(_prefsKey, raw);
+    }
   }
 
   static Future<void> wipeAll() async {
+    try {
+      await _secure.delete(key: _secureKey);
+    } catch (_) {}
     final sp = await SharedPreferences.getInstance();
     await sp.remove(_prefsKey);
     await clearHistory();

@@ -20,16 +20,16 @@ void main() {
     expect(kAppBuildNumber, greaterThan(0));
   });
 
-  test('Gemini API mode defaults to sync and survives serialization', () {
+  test('Gemini API mode defaults to interactions and survives serialization', () {
     final st = WorkbenchState();
-    expect(st.geminiMode, GeminiApiMode.sync);
+    expect(st.geminiMode, GeminiApiMode.interactions);
 
     st.geminiMode = GeminiApiMode.batch;
     final restored = WorkbenchState.fromJsonMap(jsonDecode(st.toJsonString()) as Map<String, dynamic>);
     expect(restored.geminiMode, GeminiApiMode.batch);
 
-    // 旧存档没有该字段时回落同步
+    // 旧存档没有该字段时回落官方推荐的 Interactions
     final legacy = WorkbenchState.fromJsonMap(jsonDecode('{"platform":"gemini"}') as Map<String, dynamic>);
-    expect(legacy.geminiMode, GeminiApiMode.sync);
+    expect(legacy.geminiMode, GeminiApiMode.interactions);
   });
 }

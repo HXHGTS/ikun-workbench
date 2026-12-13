@@ -1309,8 +1309,8 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
             spacing: 6,
             runSpacing: 6,
             children: [
-              for (final r in (state.platform == ProviderId.gemini && state.task == TaskKind.image
-                  ? ProviderService.geminiImgRes
+              for (final r in (state.platform == ProviderId.gemini
+                  ? caps.modes
                   : ProviderService.resList))
                 _chip(
                   label: r.isEmpty ? '默认' : (r == 'custom' ? '自定义' : r),

@@ -73,7 +73,8 @@ enum GeminiApiMode {
     for (final v in values) {
       if (v.name == raw) return v;
     }
-    return GeminiApiMode.sync;
+    // 新存档 / 旧存档缺失该字段时，默认走官方推荐的 Interactions API
+    return GeminiApiMode.interactions;
   }
 }
 
@@ -319,7 +320,7 @@ class WorkbenchState {
     this.optimizeLang = PromptLang.zh,
     this.notifEnabled = true,
     this.notifPriority = 'default',
-    this.geminiMode = GeminiApiMode.sync,
+    this.geminiMode = GeminiApiMode.interactions,
     this.batchReminderHours = 24.0,
     this.geminiWebSearch = false,
     this.geminiImageSearch = false,

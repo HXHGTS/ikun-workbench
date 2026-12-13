@@ -32,12 +32,13 @@ void main() {
     expect(e.count, 3);
   });
 
-  test('geminiMode persists and defaults to sync', () {
-    final st = WorkbenchState()..geminiMode = GeminiApiMode.interactions;
+  test('geminiMode persists and defaults to interactions', () {
+    expect(WorkbenchState().geminiMode, GeminiApiMode.interactions);
+    final st = WorkbenchState()..geminiMode = GeminiApiMode.batch;
     final back = WorkbenchState.fromJsonMap(
       jsonDecode(st.toJsonString()) as Map<String, dynamic>,
     );
-    expect(back.geminiMode, GeminiApiMode.interactions);
+    expect(back.geminiMode, GeminiApiMode.batch);
   });
 
   test('batchReminderHours clamps to [0.5, 72] with 0.5h steps', () {
