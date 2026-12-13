@@ -6,6 +6,7 @@ import '../core/gemini_tools.dart';
 import '../core/grounding_sources.dart';
 import '../core/models.dart';
 import '../core/prompt_optimizer.dart';
+import '../core/openai_responses.dart';
 import '../core/rust_bridge.dart';
 import '../core/storage.dart';
 
@@ -172,6 +173,7 @@ class ProviderService {
             'gpt-image-2',
             'gpt-image-2.5-sunburst',
           ],
+        ProviderId.openai => ['gpt-image-2.6-flare', 'gpt-image-2.6-sunburst', 'gpt-image-2.5-flare', 'gpt-image-2.5-sunburst'],
         ProviderId.gemini => [
             'gemini-nano-banana-2.1',
             'gemini-3-pro-image',
@@ -221,6 +223,7 @@ class ProviderService {
             'gpt-4.1-mini',
             'deepseek-chat',
           ],
+        ProviderId.openai => ['gpt-6.1-terra', 'gpt-6-luna', 'gpt-6.2-sol'],
         ProviderId.gemini => [
             'gemini-3.8-flash',
             'gemini-3.6-flash',
@@ -236,11 +239,12 @@ class ProviderService {
   static String? videoNote(ProviderId id) => switch (id) {
         ProviderId.cherryin => 'CherryIN 暂未提供统一视频端点，视频请用 OpenRouter / AIHubMix / Gemini 官方',
         ProviderId.akile => 'AkileAI 平台不提供视频模型，视频请用 OpenRouter / AIHubMix / Gemini 官方',
+        ProviderId.openai => 'OpenAI 官方视频接口已关闭，请使用其他平台的视频节点',
         _ => null,
       };
 
   static bool supportsBalance(ProviderId id) =>
-      id != ProviderId.akile && id != ProviderId.gemini;
+      id != ProviderId.akile && id != ProviderId.gemini && id != ProviderId.openai;
 
   static ResCapabilities resCaps(ProviderId id, TaskKind task, String model) {
     final m = model.toLowerCase();
@@ -295,6 +299,8 @@ class ProviderService {
           ['', '1K', '2K', '4K'],
           '支持 1K / 2K / 4K（Gemini 官方 imageSize）',
         );
+      case ProviderId.openai:
+        return const ResCapabilities(['', '720p', '1080p', '2K', '4K', 'custom'], 'GPT Image 2.5/2.6：宽高需为16的倍数，像素和边长须满足官方限制');
       case ProviderId.akile:
         return const ResCapabilities(resList, 'gpt-image 系：尺寸自动归一到官方档（1024/1536）');
       case ProviderId.cherryin:
@@ -550,6 +556,7 @@ class ProviderService {
     if (cfg.key.isEmpty) return '填写 Key 后可查余额';
     if (id == ProviderId.akile) return 'AkileAI 无统一余额接口（见平台控制台）';
     if (id == ProviderId.gemini) return 'Gemini 官方 API 无余额接口（见 Google AI Studio）';
+    if (id == ProviderId.openai) return '请在 OpenAI 官方控制台查看用量和账单';
 
     final base = _cleanBase(cfg.baseUrl);
     if (id == ProviderId.openrouter) {
@@ -675,7 +682,7 @@ class ProviderService {
     // 已知支持视觉输入的多模态家族
     if (hasVisionTag) return true;
     if (lower.contains('gemini') || lower.contains('gemma-3')) return true;
-    if (RegExp(r'gpt-4o|gpt-4\.1|gpt-4\.5|gpt-4-turbo|gpt-5|chatgpt-4o|\bo3\b|\bo4').hasMatch(lower)) {
+    if (RegExp(r'gpt-4o|gpt-4\.1|gpt-4\.5|gpt-4-turbo|gpt-5|gpt-6|chatgpt-4o|\bo3\b|\bo4').hasMatch(lower)) {
       return true;
     }
     if (RegExp(r'\bo1\b').hasMatch(lower)) return true;
@@ -716,7 +723,22 @@ class ProviderService {
     final base = _cleanBase(cfg.baseUrl);
 
     String out = '';
-    if (id == ProviderId.gemini) {
+    if (id == ProviderId.openai) {
+      final content = <Map<String, dynamic>>[{'type': 'input_text', 'text': userText}];
+      if (useRefs) {
+        for (final rp in refPaths) {
+          content.add({'type': 'input_image', 'image_url': await _readFileDataUrl(rp)});
+        }
+      }
+      final r = await RustHttpClient.request(
+        method: 'POST', url: '$base/responses',
+        headers: _authHeaders(id, cfg.key, jsonBody: true),
+        body: jsonEncode(OpenAIResponses.promptBody(model: chatModel, instructions: sys, content: content)),
+        proxy: proxy, timeoutMs: 90000,
+      );
+      if (!r.ok) throw Exception(_fmtErr(r));
+      out = OpenAIResponses.outputText(r.jsonBody);
+    } else if (id == ProviderId.gemini) {
       // 官方 URL context 单次最多处理 20 个 URL，超了直接提示，别让请求白跑。
       final urlCount = GeminiTools.countUrls(inputPrompt);
       if (task == TaskKind.image && urlCount > 20) {
@@ -886,7 +908,29 @@ class ProviderService {
     dynamic lastBody;
     final u0 = await _usageTotal(id, cfg, proxy);
 
-    if (id == ProviderId.gemini) {
+    if (id == ProviderId.openai) {
+      if (cfg.key.trim().isEmpty) throw Exception('请先填写 OpenAI 官方 API Key');
+      if (cfg.chatModel.trim().isEmpty) throw Exception('请先填写支持生图工具的对话模型（生图调度模型）');
+      if (p.n != 1) throw Exception('OpenAI Responses 生图每次支持 1 张，请将数量设为 1');
+      final content = <Map<String, dynamic>>[{'type': 'input_text', 'text': p.prompt}];
+      for (final rp in p.refPaths) {
+        content.add({'type': 'input_image', 'image_url': await _readFileDataUrl(rp)});
+      }
+      final body = OpenAIResponses.imageBody(
+        model: cfg.chatModel.trim(), imageModel: p.model, content: content,
+        wh: p.wh, quality: p.effort, transparent: p.transparent,
+      );
+      final r = await RustHttpClient.request(
+        method: 'POST', url: '$base/responses',
+        headers: _authHeaders(id, cfg.key, jsonBody: true),
+        body: jsonEncode(body), proxy: proxy, timeoutMs: 300000,
+      );
+      if (!r.ok) throw Exception(_fmtErr(r));
+      lastBody = r.jsonBody;
+      for (final b64 in OpenAIResponses.images(lastBody)) {
+        rawItems.add((b64: b64, url: null, mime: 'image/png'));
+      }
+    } else if (id == ProviderId.gemini) {
       final mLower = p.model.toLowerCase();
       if (mLower.startsWith('imagen')) {
         final body = <String, dynamic>{

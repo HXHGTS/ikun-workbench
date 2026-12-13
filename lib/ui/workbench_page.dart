@@ -357,6 +357,10 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
       _toast('请先填写 ${state.platform.label} 的 API Key', isErr: true);
       return;
     }
+    if (state.task == TaskKind.video && !ProviderService.supportsVideo(state.platform)) {
+      _toast(ProviderService.videoNote(state.platform) ?? '当前平台不支持视频生成', isErr: true);
+      return;
+    }
     final model = state.task == TaskKind.image ? _imgModelCtrl.text.trim() : _vidModelCtrl.text.trim();
     if (model.isEmpty) {
       _toast('请填写模型 ID', isErr: true);
@@ -978,6 +982,8 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
             ),
           ),
           if (state.task == TaskKind.image) ...[
+            if (state.platform == ProviderId.openai)
+              const Text('OpenAI Responses 生图使用下方对话模型调度图像模型；每次 1 张。', style: TextStyle(color: Colors.white70, fontSize: 12)),
             _lb('图像模型'),
             ModelComboField(
               controller: _imgModelCtrl,

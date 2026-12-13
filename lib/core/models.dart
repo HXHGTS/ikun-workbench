@@ -6,6 +6,7 @@ enum ProviderId {
   cherryin,
   aihubmix,
   akile,
+  openai,
   gemini;
 
   String get label => switch (this) {
@@ -13,6 +14,7 @@ enum ProviderId {
         ProviderId.cherryin => 'CherryIN',
         ProviderId.aihubmix => 'AIHubMix',
         ProviderId.akile => 'AkileAI',
+        ProviderId.openai => 'OpenAI 官方',
         ProviderId.gemini => 'Gemini 官方',
       };
 
@@ -362,6 +364,13 @@ class WorkbenchState {
           imgModel: 'gpt-image-2.5-flare',
           vidModel: '',
           chatModel: 'gpt-4o-mini',
+        ),
+        ProviderId.openai: ProviderConfig(
+          key: '',
+          baseUrl: 'https://api.openai.com/v1',
+          imgModel: 'gpt-image-2.6-flare',
+          vidModel: '',
+          chatModel: 'gpt-6.1-terra',
         ),
         ProviderId.gemini: ProviderConfig(
           key: '',
