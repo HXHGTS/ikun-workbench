@@ -211,7 +211,7 @@ class HistoryDrawerState extends State<HistoryDrawer> {
     if (_jobs.isEmpty) {
       return Center(
         child: Text(
-          '还没有异步提交记录',
+          '还没有队列任务提交记录',
           style: TextStyle(color: Colors.white.withValues(alpha: 0.5)),
         ),
       );
@@ -446,7 +446,7 @@ class HistoryDrawerState extends State<HistoryDrawer> {
               Text(
                 _tab == _HistTab.generated
                     ? '原生 SQLite 索引 + 本地原文件直存（最多 ${AppStorage.maxHistory} 条）。点右下角 ⬇ 可直接保存到系统相册。'
-                    : 'Batch 异步任务提交记录（含排队中 / 已收图 / 失败），保留任务名便于随时回查。点「📥 立即收图」可不等整倍提醒，直接走当前代理查一次并入库。',
+                    : '队列任务提交记录（含排队中 / 已收图 / 失败），保留任务名便于随时回查。点「📥 立即收图」可不等整倍提醒，直接走当前代理查一次并入库。',
                 style: TextStyle(color: Colors.white.withValues(alpha: 0.62), fontSize: 11.5),
               ),
               const SizedBox(height: 10),

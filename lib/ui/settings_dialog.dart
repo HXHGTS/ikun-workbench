@@ -487,7 +487,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
                     ],
                   ),
                   const Divider(height: 22, color: Colors.white12),
-                  _secLabel('Batch 异步收图提醒（0.5h ~ 72h）'),
+                  _secLabel('队列任务收图提醒（0.5h ~ 72h）'),
                   const SizedBox(height: 6),
                   Row(
                     children: [

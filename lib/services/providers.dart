@@ -839,7 +839,7 @@ class ProviderService {
         throw Exception('图搜参考需要提示词中包含合法的 http:// 或 https:// 网址');
       }
       if (p.apiMode == GeminiApiMode.batch) {
-        throw Exception('Batch 模式不支持图搜参考');
+        throw Exception('队列模式不支持图搜参考');
       }
       if (!GeminiTools.supportsImageSearch(p.model)) {
         throw Exception('当前生图模型不支持图搜参考');

@@ -60,15 +60,15 @@ enum GeminiApiMode {
   batch;
 
   String get label => switch (this) {
-        GeminiApiMode.sync => '同步',
+        GeminiApiMode.sync => '实时',
         GeminiApiMode.interactions => 'Interactions',
-        GeminiApiMode.batch => 'Batch 异步',
+        GeminiApiMode.batch => '队列',
       };
 
   String get hint => switch (this) {
-        GeminiApiMode.sync => '按模型自动选择 generateContent / Interactions，立刻返回',
+        GeminiApiMode.sync => '按模型自动选择接口，请求完成后返回结果',
         GeminiApiMode.interactions => 'Interactions API（内部自动选择）',
-        GeminiApiMode.batch => '5 折异步，到点喊你打开 App 试收',
+        GeminiApiMode.batch => '任务进入队列，享 5 折，到点提醒打开 App 试收',
       };
 
   static GeminiApiMode tryParse(String? raw) {

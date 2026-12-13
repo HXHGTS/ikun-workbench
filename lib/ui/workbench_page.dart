@@ -82,7 +82,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
       );
       await _refreshPendingJobs();
       if (n > 0 && mounted) {
-        _toast('📥 已收回 $n 张 Batch 图片');
+        _toast('📥 已收回 $n 张队列任务图片');
         final hist = await AppStorage.listHistory();
         if (mounted && hist.isNotEmpty) {
           setState(() => _results.clear());
@@ -101,9 +101,9 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF22264F),
-        title: const Text('Batch 需要后台权限', style: TextStyle(color: Colors.white)),
+        title: const Text('队列任务需要后台权限', style: TextStyle(color: Colors.white)),
         content: Text(
-          'Batch 任务会在 ${formatBatchHours(state.batchReminderHours)} 小时后响铃提醒你打开 App 试试收图（没收到会在整数倍时间再喊你）：\n\n'
+          '队列任务会在 ${formatBatchHours(state.batchReminderHours)} 小时后响铃提醒你打开 App 试试收图（没收到会在整数倍时间再喊你）：\n\n'
           '1. 通知权限 —— 到点弹幽默提醒\n'
           '2. 忽略电池优化 —— 否则系统休眠会推迟闹钟\n\n'
           '取图始终由你在 App 内走代理完成，绝不会在后台偷跑直连。\n'
@@ -378,7 +378,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
         return;
       }
       if (state.geminiMode == GeminiApiMode.batch) {
-        _toast('Batch 模式不支持图搜参考，请切换同步或 Interactions 模式', isErr: true);
+        _toast('队列模式不支持图搜参考，请切换实时模式', isErr: true);
         return;
       }
       if (!GeminiTools.supportsImageSearch(model)) {
@@ -569,10 +569,10 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
         _statusErr = false;
         _statusText = '⏳ 已接单 · ${q.count} 张 · 定好 $hTxt 小时后提醒你试试收图';
       });
-      _toast('Batch 已提交（省 50%），$hTxt 小时后喊你回 App 试试看～');
+      _toast('队列任务已提交（省 50%），$hTxt 小时后喊你回 App 试试看～');
       await NativeBridge.notifyResult(
         ok: true,
-        text: '🎨 Batch 已排班：${q.count} 张 · 定好 $hTxt 小时后提醒你打开 App 试试（未收到会按整数倍续响）',
+        text: '🎨 队列任务已提交：${q.count} 张 · 定好 $hTxt 小时后提醒你打开 App 试试（未收到会按整数倍续响）',
       );
       debugPrint('batch job queued: ${job.jobName}');
     } catch (e) {

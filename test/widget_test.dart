@@ -20,6 +20,19 @@ void main() {
     expect(kAppBuildNumber, greaterThan(0));
   });
 
+  test('Gemini API mode labels retain their serialized values', () {
+    expect(GeminiApiMode.sync.label, '实时');
+    expect(GeminiApiMode.batch.label, '队列');
+    expect(GeminiApiMode.sync.name, 'sync');
+    expect(GeminiApiMode.batch.name, 'batch');
+    for (final mode in [GeminiApiMode.sync, GeminiApiMode.batch]) {
+      final state = WorkbenchState()..geminiMode = mode;
+      final json = jsonDecode(state.toJsonString()) as Map<String, dynamic>;
+      expect(json['geminiMode'], mode.name);
+      expect(WorkbenchState.fromJsonMap(json).geminiMode, mode);
+    }
+  });
+
   test('Gemini API mode defaults to sync and survives serialization', () {
     final st = WorkbenchState();
     expect(st.geminiMode, GeminiApiMode.sync);
