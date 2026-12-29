@@ -993,9 +993,6 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
                     },
                   ),
                   const SizedBox(height: 6),
-                  const Text('VPC 内网入口仅供同区域 UCloud VPC 使用。',
-                      style: TextStyle(color: Colors.white70, fontSize: 11)),
-                  const SizedBox(height: 6),
                 ],
                 TextField(
                   controller: _baseCtrl,

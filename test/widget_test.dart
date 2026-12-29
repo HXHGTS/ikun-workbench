@@ -12,7 +12,8 @@ void main() {
 
   test('AstraFlow endpoints and settings survive serialization', () {
     final state = WorkbenchState()..platform = ProviderId.astraFlow;
-    expect(kAstraFlowEndpoints.length, 12);
+    expect(kAstraFlowEndpoints.length, 7);
+    expect(kAstraFlowEndpoints.values.any((u) => u.contains('-internal')), isFalse);
     expect(state.curCfg.baseUrl, kAstraFlowEndpoints['中国大陆 · 统一']);
     state.curCfg.baseUrl = kAstraFlowEndpoints['海外 · 统一']!;
     final restored = WorkbenchState.fromJsonMap(
