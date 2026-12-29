@@ -9,6 +9,9 @@ import '../core/prompt_optimizer.dart';
 import '../core/openai_responses.dart';
 import '../core/rust_bridge.dart';
 import '../core/storage.dart';
+import 'astraflow_wan.dart';
+import 'astraflow_midjourney.dart';
+import 'astraflow_extra.dart';
 
 class GenImageParams {
   final String model;
@@ -168,6 +171,33 @@ class ProviderService {
             'gemini-2.5-flash-image',
             'gemini-3.1-flash-lite-image',
           ],
+        ProviderId.astraFlow => [
+            'gemini-nano-banana-3',
+            'gemini-nano-banana-2.1',
+            'gemini-3.1-flash-image',
+            'gemini-3-pro-image',
+            'gemini-2.5-flash-image',
+            'gpt-image-2.6-flare',
+            'gpt-image-2.6-sunburst',
+            'gpt-image-2.5-flare',
+            'gpt-image-2.5-sunburst',
+            'gpt-image-2',
+            'gpt-image-1.5',
+            'gpt-image-1-mini',
+            'flux-2-pro',
+            'flux-pro-1.1',
+            'qwen-image-3.0',
+            'qwen-image-3.0-pro',
+            'wan2.7-image',
+            'wan2.7-image-pro',
+            'midjourney-fast-imagine',
+            'grok-imagine-image',
+            'grok-imagine-image-quality',
+            'minimax-h3-image',
+            'flux-kontext-pro',
+            'doubao-seedream-5-5-261028',
+            'doubao-seedream-5-0-pro-260628',
+          ],
         ProviderId.akile => [
             'gpt-image-2.5-flare',
             'gpt-image-2',
@@ -218,6 +248,7 @@ class ProviderService {
             'gemini-2.5-flash',
             'deepseek-chat',
           ],
+        ProviderId.astraFlow => [],
         ProviderId.akile => [
             'gpt-4o-mini',
             'gpt-4.1-mini',
@@ -244,7 +275,10 @@ class ProviderService {
       };
 
   static bool supportsBalance(ProviderId id) =>
-      id != ProviderId.akile && id != ProviderId.gemini && id != ProviderId.openai;
+      id != ProviderId.akile &&
+      id != ProviderId.gemini &&
+      id != ProviderId.openai &&
+      id != ProviderId.astraFlow;
 
   static ResCapabilities resCaps(ProviderId id, TaskKind task, String model) {
     final m = model.toLowerCase();
@@ -301,6 +335,14 @@ class ProviderService {
         );
       case ProviderId.openai:
         return const ResCapabilities(['', '720p', '1080p', '2K', '4K', 'custom'], 'GPT Image 2.5/2.6：宽高需为16的倍数，像素和边长须满足官方限制');
+      case ProviderId.astraFlow:
+        if (astraImageProtocol(model) == 'gemini') {
+          if (m.contains('2.5-flash-image')) return const ResCapabilities([''], '该模型使用默认尺寸');
+          if (m == 'gemini-nano-banana-3') return const ResCapabilities(['', '1K', '2K', '4K', '8K'], 'Nano Banana 3 imageSize 档位');
+          if (m.contains('3.1-flash-image')) return const ResCapabilities(['', '512', '1K', '2K', '4K'], 'Gemini 3.1 Flash Image imageSize 档位');
+          return const ResCapabilities(['', '1K', '2K', '4K'], 'Gemini imageSize 档位');
+        }
+        return const ResCapabilities(resList, '尺寸由模型协议决定');
       case ProviderId.akile:
         return const ResCapabilities(resList, 'gpt-image 系：尺寸自动归一到官方档（1024/1536）');
       case ProviderId.cherryin:
@@ -345,6 +387,42 @@ class ProviderService {
     return [w.round(), h.round()];
   }
 
+  /// Build the synchronous AstraFlow Qwen/Seedream request after reading references.
+  static Map<String, dynamic> astraQwenSeedreamBody(GenImageParams p, List<String> refs) {
+    final protocol = astraImageProtocol(p.model);
+    if (protocol != 'qwen' && protocol != 'seedream') throw Exception('不支持的图片模型');
+    final qwen = protocol == 'qwen';
+    if (refs.length > (qwen ? 3 : 10)) throw Exception('参考图数量超过模型上限');
+    if (qwen && p.transparent) throw Exception('Qwen Image 3.0 不支持透明背景选项');
+    if (!qwen && p.transparent && p.model.toLowerCase().contains('5-0-pro') && refs.length != 1) {
+      throw Exception('Seedream 5.0 Pro 透明背景需要一张带透明通道的参考图');
+    }
+    if (p.effort.isNotEmpty) throw Exception('该模型不支持质量选项');
+    final wh = p.wh ?? (p.ratio.isNotEmpty && p.ratio != 'custom' ? ratios[p.ratio] : null);
+    if (wh == null && (p.ratio.isNotEmpty || p.res == 'custom')) throw Exception('图片比例或自定义尺寸无效');
+    if (p.res.isNotEmpty && p.res != 'custom' && p.wh == null) {
+      throw Exception('所选分辨率未转换为像素尺寸');
+    }
+    final body = <String, dynamic>{'model': p.model, 'prompt': p.prompt};
+    if (refs.isNotEmpty) body[qwen ? 'images' : 'image'] = refs.length == 1 && !qwen ? refs.first : refs;
+    if (wh != null) {
+      if (wh.length < 2 || wh[0] <= 0 || wh[1] <= 0) throw Exception('图片尺寸无效');
+      final w = wh[0], h = wh[1], area = wh[0] * wh[1];
+      if (qwen && (area < 512 * 512 || area > 2048 * 2048 || w > 8 * h || h > 8 * w)) {
+        throw Exception('Qwen 图片尺寸超出支持范围');
+      }
+      if (!qwen && (area < 921600 || area > 4642220 || w > 16 * h || h > 16 * w)) {
+        throw Exception('Seedream 图片尺寸超出支持范围');
+      }
+      body['size'] = qwen ? '$w*$h' : '${w}x$h';
+    }
+    if (!qwen && p.transparent) {
+      body['background'] = 'transparent';
+      body['output_format'] = 'png';
+    }
+    return body;
+  }
+
   static String? _sizeFor(String model, List<int>? wh) {
     if (wh == null || wh.length < 2) return null;
     final w = wh[0], h = wh[1];
@@ -363,6 +441,35 @@ class ProviderService {
   }
 
   static String _cleanBase(String base) => base.trim().replaceAll(RegExp(r'/+$'), '');
+
+  static void _validateAstraBase(ProviderId id, String base) {
+    if (id != ProviderId.astraFlow) return;
+    final uri = Uri.tryParse(base.trim());
+    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty || uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment) {
+      throw Exception('AstraFlow 接口地址必须是有效的 HTTPS 地址，且不能包含查询参数或片段');
+    }
+  }
+
+  /// Only route model IDs whose AstraFlow image protocol is known.
+  static String? astraImageProtocol(String model) {
+    final m = model.trim().toLowerCase();
+    if (RegExp(r'^gpt-image-(1|1-mini|1\.5|2|2\.5-flare|2\.5-sunburst|2\.6-flare|2\.6-sunburst)$').hasMatch(m)) return 'openai';
+    if (RegExp(r'^gemini-(2\.5-flash-image|3-pro-image(-preview)?|3\.1-flash-image(-preview)?|nano-banana-2\.1|nano-banana-3)$').hasMatch(m)) return 'gemini';
+    if (m == 'flux-2-pro' || m == 'flux-pro-1.1') return 'flux';
+    if (m == 'qwen-image-3.0' || m == 'qwen-image-3.0-pro') return 'qwen';
+    if (m == 'wan2.7-image' || m == 'wan2.7-image-pro') return 'wan';
+    if (m == astraMidjourneyImagine) return 'midjourney';
+    if (astraFlowExtraImageModels.contains(m)) return 'extra';
+    if (m == 'doubao-seedream-5-5-261028' || m == 'doubao-seedream-5-0-pro-260628') return 'seedream';
+    return null;
+  }
+
+  static String astraGeminiBase(String base) {
+    final clean = _cleanBase(base);
+    if (clean.endsWith('/v1beta')) return clean;
+    if (clean.endsWith('/v1')) return '${clean.substring(0, clean.length - 3)}/v1beta';
+    throw Exception('AstraFlow Base URL 必须以 /v1 或 /v1beta 结尾');
+  }
 
   static Map<String, String> _authHeaders(ProviderId id, String key, {bool jsonBody = false}) {
     final h = <String, String>{};
@@ -421,6 +528,7 @@ class ProviderService {
     required ProviderConfig cfg,
     required ProxySettings proxy,
   }) async {
+    _validateAstraBase(id, cfg.baseUrl);
     final base = _cleanBase(cfg.baseUrl);
     if (id == ProviderId.gemini) {
       final all = <Map<String, dynamic>>[];
@@ -540,7 +648,9 @@ class ProviderService {
     final allIds = data.whereType<Map>().map((e) => e['id']?.toString() ?? '').where((s) => s.isNotEmpty).toList();
     final finalChats = chat.isNotEmpty ? chat.toSet().toList() : allIds;
     return ModelCacheEntry(
-      img: img.isNotEmpty ? img.toSet().toList() : allIds,
+      img: id == ProviderId.astraFlow
+          ? {...defaultImgModels(id), ...img}.toList()
+          : (img.isNotEmpty ? img.toSet().toList() : allIds),
       vid: vid.toSet().toList(),
       chat: finalChats,
       visionChat: visionChat.toSet().toList(),
@@ -705,6 +815,7 @@ class ProviderService {
     ModelCacheEntry? modelCache,
     bool webSearchEnabled = false,
   }) async {
+    _validateAstraBase(id, cfg.baseUrl);
     if (cfg.key.trim().isEmpty) throw Exception('请先填写 ${id.label} 的 API Key');
     final chatModel = cfg.chatModel.trim();
     if (chatModel.isEmpty) throw Exception('请先选择或填写对话模型 ID');
@@ -856,6 +967,27 @@ class ProviderService {
     required ProxySettings proxy,
     required GenImageParams p,
   }) async {
+    final astraProtocol = id == ProviderId.astraFlow ? astraImageProtocol(p.model) : null;
+    if (id == ProviderId.astraFlow) {
+      _validateAstraBase(id, cfg.baseUrl);
+      if (astraProtocol == null) throw Exception('AstraFlow 不支持或尚未适配图片模型：${p.model}');
+      if (p.webSearch || p.urlContext || p.imageSearch) {
+        throw Exception('AstraFlow 图片接口暂不支持所选搜索或 URL 工具');
+      }
+      if (astraProtocol == 'gemini' && (p.ratio == 'custom' || p.res == 'custom' || p.effort.isNotEmpty)) {
+        throw Exception('AstraFlow Gemini 图片接口不支持自定义像素尺寸或思考强度，请选择默认值');
+      }
+      if (astraProtocol == 'flux' && p.effort.isNotEmpty) {
+        throw Exception('AstraFlow Flux 图片接口不支持思考强度，请选择默认值');
+      }
+      if (astraProtocol == 'gemini' && p.transparent && p.model.toLowerCase() != 'gemini-nano-banana-3') {
+        throw Exception('该 AstraFlow Gemini 图片模型不支持透明背景选项');
+      }
+      // Gemini-only UI state may persist when switching providers; ignore it here.
+      if (astraProtocol != 'gemini' && !_cleanBase(cfg.baseUrl).endsWith('/v1')) {
+        throw Exception('AstraFlow 非 Gemini 图片接口的 Base URL 必须以 /v1 结尾');
+      }
+    }
     if (id == ProviderId.gemini && p.imageSearch) {
       if (GeminiTools.validHttpUrls(p.prompt).isEmpty) {
         throw Exception('图搜参考需要提示词中包含合法的 http:// 或 https:// 网址');
@@ -875,7 +1007,7 @@ class ProviderService {
     final autoInteractions = id == ProviderId.gemini &&
         p.apiMode == GeminiApiMode.sync &&
         GeminiTools.supportsInteractionsImage(p.model);
-    final apiMode = p.imageSearch
+    final apiMode = id == ProviderId.astraFlow || p.imageSearch
         ? GeminiApiMode.sync
         : (autoInteractions ? GeminiApiMode.interactions : p.apiMode);
     // Never spend money on a request that silently drops selected references.
@@ -930,7 +1062,11 @@ class ProviderService {
       for (final b64 in OpenAIResponses.images(lastBody)) {
         rawItems.add((b64: b64, url: null, mime: 'image/png'));
       }
-    } else if (id == ProviderId.gemini) {
+    } else if (id == ProviderId.gemini || astraProtocol == 'gemini') {
+      final geminiBase = astraProtocol == 'gemini' ? astraGeminiBase(base) : base;
+      final geminiHeaders = astraProtocol == 'gemini'
+          ? <String, String>{'x-goog-api-key': cfg.key, 'Content-Type': 'application/json'}
+          : _authHeaders(id, cfg.key, jsonBody: true);
       final mLower = p.model.toLowerCase();
       if (mLower.startsWith('imagen')) {
         final body = <String, dynamic>{
@@ -1101,14 +1237,18 @@ class ProviderService {
         if (p.ratio.isNotEmpty && p.ratio != 'custom') imgCfg['aspectRatio'] = p.ratio;
         final iSize = geminiImageSize(p.model, p.res);
         if (iSize != null) imgCfg['imageSize'] = iSize;
+        if (id == ProviderId.astraFlow && p.transparent && p.model.toLowerCase() == 'gemini-nano-banana-3') {
+          imgCfg['background'] = 'TRANSPARENT';
+          imgCfg['imageOutputOptions'] = {'mimeType': 'image/png'};
+        }
         final genCfg = <String, dynamic>{
           'responseModalities': ['IMAGE'],
           if (imgCfg.isNotEmpty) 'imageConfig': imgCfg,
         };
         final tools = GeminiTools.forGenerateContent(
-          webSearch: p.webSearch,
-          urlContext: p.urlContext,
-          imageSearch: p.imageSearch,
+          webSearch: id == ProviderId.gemini && p.webSearch,
+          urlContext: id == ProviderId.gemini && p.urlContext,
+          imageSearch: id == ProviderId.gemini && p.imageSearch,
         );
         final body = {
           'contents': [
@@ -1122,8 +1262,8 @@ class ProviderService {
         for (var i = 0; i < rounds; i++) {
           final r = await RustHttpClient.request(
             method: 'POST',
-            url: '$base/models/${p.model}:generateContent',
-            headers: _authHeaders(id, cfg.key, jsonBody: true),
+            url: '$geminiBase/models/${p.model}:generateContent',
+            headers: geminiHeaders,
             body: jsonEncode(body),
             proxy: proxy,
             timeoutMs: 300000,
@@ -1150,6 +1290,148 @@ class ProviderService {
               }
             }
           }
+        }
+      }
+    } else if (astraProtocol == 'extra') {
+      if (p.refPaths.isNotEmpty && p.model.toLowerCase() != 'flux-kontext-pro') {
+        throw Exception('Grok / MiniMax 参考图的 data URL 支持尚未确认，暂不能安全提交');
+      }
+      final refs = <String>[];
+      for (final path in p.refPaths) {
+        refs.add(await _readFileDataUrl(path));
+      }
+      final request = buildAstraFlowExtraImageRequest(
+        model: p.model, prompt: p.prompt, references: refs,
+        ratio: p.res == 'custom' ? 'custom' : p.ratio,
+        wh: p.ratio == 'custom' || p.res == 'custom' ? p.wh : null,
+        res: p.res, effort: p.effort, transparent: p.transparent, n: p.n,
+      );
+      final r = await RustHttpClient.request(
+        method: 'POST', url: '$base${request.path}',
+        headers: _authHeaders(id, cfg.key, jsonBody: true),
+        body: jsonEncode(request.body), proxy: proxy, timeoutMs: 300000,
+      );
+      if (!r.ok) throw Exception(_fmtErr(r));
+      lastBody = r.jsonBody;
+      _collectDataList((lastBody as Map?)?['data'], rawItems);
+      if (rawItems.isEmpty) throw Exception('接口已响应但未找到图片；请求可能已计费，请先核对服务商任务和费用');
+    } else if (astraProtocol == 'midjourney') {
+      if (p.refPaths.isNotEmpty || p.transparent || p.ratio.isNotEmpty || p.res.isNotEmpty || p.effort.isNotEmpty || p.n != 1) {
+        throw Exception('Midjourney 当前仅支持一张拼图和默认选项；请将必要的参数写入提示词');
+      }
+      final submitted = await RustHttpClient.request(
+        method: 'POST', url: '$base/tasks/submit',
+        headers: _authHeaders(id, cfg.key, jsonBody: true),
+        body: jsonEncode(astraMidjourneyImagineBody(p.prompt)), proxy: proxy, timeoutMs: 120000,
+      );
+      if (!submitted.ok) throw Exception(_fmtErr(submitted));
+      final submittedBody = submitted.jsonBody;
+      if (submittedBody is! Map<String, dynamic>) throw Exception('Midjourney 已提交但响应异常，请核对服务商任务与费用');
+      final taskId = parseAstraMidjourneySubmit(submittedBody);
+      for (var i = 0; i < 60; i++) {
+        await Future<void>.delayed(const Duration(seconds: 5));
+        final poll = await RustHttpClient.request(
+          method: 'GET', url: '$base/tasks/status?task_id=${Uri.encodeQueryComponent(taskId)}',
+          headers: _authHeaders(id, cfg.key), proxy: proxy, timeoutMs: 30000,
+        );
+        if (!poll.ok) throw Exception('Midjourney 任务 $taskId 查询失败，请先核对任务和费用：${_fmtErr(poll)}');
+        final pollBody = poll.jsonBody;
+        if (pollBody is! Map<String, dynamic>) throw Exception('Midjourney 任务 $taskId 状态响应异常，请先核对任务和费用');
+        final status = parseAstraMidjourneyStatus(pollBody);
+        if (status.phase == AstraMidjourneyPhase.failure) throw Exception('Midjourney 任务 $taskId 失败：${status.errorMessage ?? status.rawStatus}');
+        if (status.phase == AstraMidjourneyPhase.success) {
+          for (final url in status.urls) {
+            rawItems.add((b64: null, url: url, mime: 'image/png'));
+          }
+          if (rawItems.isEmpty) throw Exception('Midjourney 任务 $taskId 已完成但无图片，请核对服务商任务');
+          break;
+        }
+      }
+      if (rawItems.isEmpty) throw Exception('Midjourney 任务 $taskId 仍未完成，请到服务商查看任务和费用，勿重复提交');
+    } else if (astraProtocol == 'wan') {
+      if (p.effort.isNotEmpty) throw Exception('Wan 图片接口不支持思考强度，请选择默认值');
+      final refs = <String>[];
+      for (final path in p.refPaths) {
+        refs.add(await _readFileDataUrl(path));
+      }
+      final wh = p.wh ?? (p.ratio.isNotEmpty && p.ratio != 'custom' ? ratios[p.ratio] : null);
+      if ((p.ratio.isNotEmpty && wh == null) || (p.res.isNotEmpty && p.res != 'custom' && wh == null && !const {'1K', '2K', '4K'}.contains(p.res))) {
+        throw Exception('Wan 图片比例或分辨率无效');
+      }
+      if (p.res == 'custom' && wh == null) throw Exception('Wan 自定义分辨率缺少宽高');
+      final size = wh != null && wh.length >= 2 ? '${wh[0]}*${wh[1]}' : (p.res.isNotEmpty ? p.res : null);
+      final body = buildAstraFlowWanImageRequest(
+        model: p.model, prompt: p.prompt, referenceImages: refs, size: size,
+        transparent: p.transparent, n: p.n,
+      );
+      final r = await RustHttpClient.request(
+        method: 'POST', url: '$base/images/generations',
+        headers: _authHeaders(id, cfg.key, jsonBody: true),
+        body: jsonEncode(body), proxy: proxy, timeoutMs: 300000,
+      );
+      if (!r.ok) throw Exception(_fmtErr(r));
+      lastBody = r.jsonBody;
+      _collectDataList((lastBody as Map?)?['data'], rawItems);
+      if (rawItems.isEmpty) throw Exception('接口已响应但未找到图片；请求可能已计费，请先核对服务商任务和费用');
+    } else if (astraProtocol == 'qwen' || astraProtocol == 'seedream') {
+      final maxRefs = astraProtocol == 'qwen' ? 3 : 10;
+      if (p.refPaths.length > maxRefs) throw Exception('该模型最多支持 $maxRefs 张参考图');
+      final refs = <String>[];
+      for (final path in p.refPaths) {
+        refs.add(await _readFileDataUrl(path));
+      }
+      final body = astraQwenSeedreamBody(p, refs);
+      for (var i = 0; i < p.n.clamp(1, 4); i++) {
+        final r = await RustHttpClient.request(
+          method: 'POST', url: '$base/images/generations',
+          headers: _authHeaders(id, cfg.key, jsonBody: true),
+          body: jsonEncode(body), proxy: proxy, timeoutMs: 300000,
+        );
+        if (!r.ok) {
+          if (rawItems.isNotEmpty) break;
+          throw Exception(_fmtErr(r));
+        }
+        lastBody = r.jsonBody;
+        final before = rawItems.length;
+        _collectDataList((lastBody as Map?)?['data'], rawItems);
+        if (rawItems.length == before) {
+          if (rawItems.isNotEmpty) break;
+          throw Exception('接口已响应但未找到图片；请求可能已计费，请先核对服务商任务和费用');
+        }
+      }
+    } else if (astraProtocol == 'flux') {
+      final isFlux11 = p.model.toLowerCase() == 'flux-pro-1.1';
+      if (p.refPaths.length > (isFlux11 ? 1 : 8)) throw Exception('当前 Flux 模型参考图数量超过上限');
+      if (p.transparent) throw Exception('flux-2-pro 暂不支持透明背景选项');
+      final body = <String, dynamic>{'prompt': p.prompt};
+      for (var i = 0; i < p.refPaths.length; i++) {
+        body[isFlux11 ? 'image_prompt' : (i == 0 ? 'input_image' : 'input_image_${i + 1}')] = (await _readFileB64(p.refPaths[i])).b64;
+      }
+      if (p.wh != null && p.wh!.length >= 2) {
+        final w = p.wh![0], h = p.wh![1];
+        if (w < (isFlux11 ? 256 : 64) || h < (isFlux11 ? 256 : 64) ||
+            (isFlux11 && (w > 1440 || h > 1440)) || w % 32 != 0 || h % 32 != 0) {
+          throw Exception('Flux 图片宽高不符合模型范围或 32 的倍数要求');
+        }
+        body['width'] = w;
+        body['height'] = h;
+      }
+      for (var i = 0; i < p.n.clamp(1, 4); i++) {
+        final r = await RustHttpClient.request(
+          method: 'POST', url: '$base/${isFlux11 ? 'flux-pro-1.1' : 'flux-2-pro'}',
+          headers: _authHeaders(id, cfg.key, jsonBody: true),
+          body: jsonEncode(body), proxy: proxy, timeoutMs: 300000,
+        );
+        if (!r.ok) {
+          if (rawItems.isNotEmpty) break;
+          throw Exception(_fmtErr(r));
+        }
+        lastBody = r.jsonBody;
+        final before = rawItems.length;
+        _collectDataList((lastBody as Map?)?['data'], rawItems);
+        if (rawItems.length == before) {
+          if (rawItems.isNotEmpty) break;
+          throw Exception('接口已响应但未找到图片；请求可能已计费，请先核对服务商任务和费用');
         }
       }
     } else if (id == ProviderId.openrouter) {
@@ -1269,7 +1551,7 @@ class ProviderService {
               ? 'image/png'
               : (lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg');
           files.add(MultipartUploadFile(
-            field: 'image',
+            field: id == ProviderId.astraFlow && p.refPaths.length > 1 ? 'image[]' : 'image',
             filename: 'ref$i.${mime.split('/').last}',
             mime: mime,
             filePath: rp,
@@ -1292,7 +1574,7 @@ class ProviderService {
         final body = <String, dynamic>{
           'model': p.model,
           'prompt': p.prompt,
-          if (isGpt || id == ProviderId.aihubmix) 'response_format': 'b64_json',
+          if (id != ProviderId.astraFlow && (isGpt || id == ProviderId.aihubmix)) 'response_format': 'b64_json',
           if (p.n > 1) 'n': p.n,
           if (sz != null && (isGpt || id == ProviderId.aihubmix || RegExp(r'qwen|seedream|wan|image').hasMatch(mLower)))
             'size': sz,
@@ -1353,7 +1635,8 @@ class ProviderService {
         final dl = await RustHttpClient.downloadFile(
           url: item.url!,
           savePath: path,
-          headers: _authHeaders(id, cfg.key),
+          // AstraFlow may return a third-party signed URL; never send the API key to it.
+          headers: id == ProviderId.astraFlow ? <String, String>{} : _authHeaders(id, cfg.key),
           proxy: proxy,
         );
         if (!dl.ok) throw Exception(dl.error ?? '下载生成图失败');

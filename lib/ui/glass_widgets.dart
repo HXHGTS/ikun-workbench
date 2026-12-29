@@ -213,93 +213,18 @@ class ModelComboField extends StatefulWidget {
 
 class _ModelComboFieldState extends State<ModelComboField> {
   Future<void> _openPicker() async {
-    final searchCtrl = TextEditingController();
+    // The dialog owns its search controller and disposes it in State.dispose,
+    // after the route's exit animation has fully unmounted the dialog.
     final picked = await showDialog<String>(
       context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setD) {
-            final q = searchCtrl.text.trim().toLowerCase();
-            final list = widget.models.where((m) => q.isEmpty || m.toLowerCase().contains(q)).toList();
-            return Dialog(
-              backgroundColor: const Color(0xFF1F2348).withValues(alpha: 0.94),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(18),
-                side: BorderSide(color: Colors.white.withValues(alpha: 0.25)),
-              ),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 460, maxHeight: 520),
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      TextField(
-                        controller: searchCtrl,
-                        autofocus: true,
-                        style: const TextStyle(color: Colors.white, fontSize: 13.5),
-                        decoration: InputDecoration(
-                          hintText: '搜索模型或关闭直接手填…',
-                          hintStyle: TextStyle(color: Colors.white.withValues(alpha: 0.45)),
-                          prefixIcon: const Icon(Icons.search, color: Colors.white70, size: 18),
-                          filled: true,
-                          fillColor: Colors.white.withValues(alpha: 0.08),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide.none,
-                          ),
-                          isDense: true,
-                        ),
-                        onChanged: (_) => setD(() {}),
-                      ),
-                      const SizedBox(height: 10),
-                      Flexible(
-                        child: list.isEmpty
-                            ? Center(
-                                child: Text(
-                                  '无匹配模型，可直接手填模型 ID',
-                                  style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 13),
-                                ),
-                              )
-                            : ListView.builder(
-                                shrinkWrap: true,
-                                itemCount: list.length,
-                                itemBuilder: (_, i) {
-                                  final m = list[i];
-                                  final sel = m == widget.controller.text.trim();
-                                  return ListTile(
-                                    dense: true,
-                                    selected: sel,
-                                    selectedTileColor: const Color(0xFF8A93FF).withValues(alpha: 0.25),
-                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                    title: Text(
-                                      m,
-                                      style: TextStyle(
-                                        color: sel ? const Color(0xFFC9CFFF) : Colors.white,
-                                        fontSize: 13,
-                                        fontWeight: sel ? FontWeight.w600 : FontWeight.w400,
-                                      ),
-                                    ),
-                                    trailing: sel ? const Icon(Icons.check, color: Color(0xFF5DD6A2), size: 17) : null,
-                                    onTap: () => Navigator.of(ctx).pop(m),
-                                  );
-                                },
-                              ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          },
-        );
-      },
+      builder: (_) => _ModelPickerDialog(
+        models: widget.models,
+        selected: widget.controller.text.trim(),
+      ),
     );
-    searchCtrl.dispose();
-    if (picked != null) {
-      widget.controller.text = picked;
-      widget.onChanged?.call(picked);
-    }
+    if (!mounted || picked == null) return;
+    widget.controller.text = picked;
+    widget.onChanged?.call(picked);
   }
 
   @override
@@ -354,6 +279,102 @@ class _ModelComboFieldState extends State<ModelComboField> {
           ),
         ],
       ],
+    );
+  }
+}
+
+class _ModelPickerDialog extends StatefulWidget {
+  final List<String> models;
+  final String selected;
+
+  const _ModelPickerDialog({required this.models, required this.selected});
+
+  @override
+  State<_ModelPickerDialog> createState() => _ModelPickerDialogState();
+}
+
+class _ModelPickerDialogState extends State<_ModelPickerDialog> {
+  final _searchCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final list = widget.models.where((m) => q.isEmpty || m.toLowerCase().contains(q)).toList();
+    return Dialog(
+      backgroundColor: const Color(0xFF1F2348).withValues(alpha: 0.94),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: Colors.white.withValues(alpha: 0.25)),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460, maxHeight: 520),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: _searchCtrl,
+                autofocus: true,
+                style: const TextStyle(color: Colors.white, fontSize: 13.5),
+                decoration: InputDecoration(
+                  hintText: '搜索模型或关闭直接手填…',
+                  hintStyle: TextStyle(color: Colors.white.withValues(alpha: 0.45)),
+                  prefixIcon: const Icon(Icons.search, color: Colors.white70, size: 18),
+                  filled: true,
+                  fillColor: Colors.white.withValues(alpha: 0.08),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none,
+                  ),
+                  isDense: true,
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+              const SizedBox(height: 10),
+              Flexible(
+                child: list.isEmpty
+                    ? Center(
+                        child: Text(
+                          '无匹配模型，可直接手填模型 ID',
+                          style: TextStyle(color: Colors.white.withValues(alpha: 0.6), fontSize: 13),
+                        ),
+                      )
+                    : ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: list.length,
+                        itemBuilder: (_, i) {
+                          final m = list[i];
+                          final sel = m == widget.selected;
+                          return ListTile(
+                            dense: true,
+                            selected: sel,
+                            selectedTileColor: const Color(0xFF8A93FF).withValues(alpha: 0.25),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                            title: Text(
+                              m,
+                              style: TextStyle(
+                                color: sel ? const Color(0xFFC9CFFF) : Colors.white,
+                                fontSize: 13,
+                                fontWeight: sel ? FontWeight.w600 : FontWeight.w400,
+                              ),
+                            ),
+                            trailing: sel ? const Icon(Icons.check, color: Color(0xFF5DD6A2), size: 17) : null,
+                            onTap: () => Navigator.of(context).pop(m),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

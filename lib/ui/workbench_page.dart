@@ -462,11 +462,14 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
           if (mounted) setState(() => _results.insert(0, rec));
         }
         final cTxt = list.first.costText;
+        final partial = list.length < state.n;
         setState(() {
-          _statusErr = false;
-          _statusText = '✅ 生成完成 · ${list.length} 张$cTxt · ${state.platform.label}';
+          _statusErr = partial;
+          _statusText = partial
+              ? '⚠ 部分完成 · 请求 ${state.n} 张，收到 ${list.length} 张$cTxt；请核对服务商任务和费用'
+              : '✅ 生成完成 · ${list.length} 张$cTxt · ${state.platform.label}';
         });
-        _toast('🎉 生成完成 ${list.length} 张图');
+        _toast(partial ? '部分完成：${list.length}/${state.n} 张，请核对费用' : '🎉 生成完成 ${list.length} 张图', isErr: partial);
         await NativeBridge.notifyResult(ok: true, text: '${list.length} 张图已生成 · $model$cTxt');
         _refreshBalance(force: true);
       } else {
@@ -967,6 +970,33 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
               iconColor: Colors.white70,
               collapsedIconColor: Colors.white54,
               children: [
+                if (state.platform == ProviderId.astraFlow) ...[
+                  DropdownButtonFormField<String>(
+                    key: ValueKey(cfg.baseUrl),
+                    initialValue: kAstraFlowEndpoints.containsValue(cfg.baseUrl)
+                        ? cfg.baseUrl
+                        : null,
+                    isExpanded: true,
+                    dropdownColor: const Color(0xff202338),
+                    style: const TextStyle(color: Colors.white, fontSize: 12),
+                    decoration: glassInputDeco('选择 AstraFlow 官方入口'),
+                    items: kAstraFlowEndpoints.entries.map((entry) =>
+                      DropdownMenuItem(value: entry.value, child: Text(entry.key)),
+                    ).toList(),
+                    onChanged: (value) {
+                      if (value == null) return;
+                      setState(() {
+                        cfg.baseUrl = value;
+                        _baseCtrl.text = value;
+                      });
+                      _save();
+                    },
+                  ),
+                  const SizedBox(height: 6),
+                  const Text('VPC 内网入口仅供同区域 UCloud VPC 使用。',
+                      style: TextStyle(color: Colors.white70, fontSize: 11)),
+                  const SizedBox(height: 6),
+                ],
                 TextField(
                   controller: _baseCtrl,
                   style: const TextStyle(color: Colors.white, fontSize: 12.5),
@@ -976,6 +1006,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
                         ? v.trim()
                         : WorkbenchState.defaultProviders()[state.platform]!.baseUrl;
                     _save();
+                    if (state.platform == ProviderId.astraFlow) setState(() {});
                   },
                 ),
               ],
@@ -1227,20 +1258,25 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
                 child: GlassButton(
                   primary: true,
                   onTap: _optimizing ? null : _optimizePrompt,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      if (_optimizing) ...[
-                        const SizedBox(
-                          width: 13,
-                          height: 13,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                        ),
-                        const SizedBox(width: 6),
-                        const Text('润色中…'),
-                      ] else
-                        const Text('✨ 优化提示词'),
-                    ],
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        if (_optimizing) ...[
+                          const SizedBox(
+                            width: 13,
+                            height: 13,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          ),
+                          const SizedBox(width: 6),
+                          const Text('润色中…'),
+                        ] else
+                          const Text('✨ 优化提示词'),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -1315,7 +1351,7 @@ class _WorkbenchPageState extends State<WorkbenchPage> with WidgetsBindingObserv
             spacing: 6,
             runSpacing: 6,
             children: [
-              for (final r in (state.platform == ProviderId.gemini
+              for (final r in (state.platform == ProviderId.gemini || state.platform == ProviderId.astraFlow
                   ? caps.modes
                   : ProviderService.resList))
                 _chip(

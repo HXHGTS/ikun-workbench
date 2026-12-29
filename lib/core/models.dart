@@ -6,6 +6,7 @@ enum ProviderId {
   cherryin,
   aihubmix,
   akile,
+  astraFlow,
   openai,
   gemini;
 
@@ -14,6 +15,7 @@ enum ProviderId {
         ProviderId.cherryin => 'CherryIN',
         ProviderId.aihubmix => 'AIHubMix',
         ProviderId.akile => 'AkileAI',
+        ProviderId.astraFlow => 'AstraFlow',
         ProviderId.openai => 'OpenAI 官方',
         ProviderId.gemini => 'Gemini 官方',
       };
@@ -31,6 +33,22 @@ enum ProviderId {
 /// 不读取用户本地配置的 baseUrl（避免「任务交给反代、结果回官方查」的错配）。
 const String kGeminiOfficialBase =
     'https://generativelanguage.googleapis.com/v1beta';
+
+/// AstraFlow 官方统一、区域公网与 VPC 内网入口；内网入口仅同区域 VPC 可访问。
+const kAstraFlowEndpoints = <String, String>{
+  '中国大陆 · 统一': 'https://api.modelverse.cn/v1',
+  '海外 · 统一': 'https://api.umodelverse.ai/v1',
+  '乌兰察布 · 公网': 'https://api-cn-wlcb.modelverse.cn/v1',
+  '上海二 · 公网': 'https://api-cn-sh2.modelverse.cn/v1',
+  '洛杉矶 · 公网': 'https://api-us-ca.umodelverse.ai/v1',
+  '新加坡 · 公网': 'https://api-sg.umodelverse.ai/v1',
+  '法兰克福 · 公网': 'https://api-ge-fra.umodelverse.ai/v1',
+  '乌兰察布 · VPC 内网': 'https://api-cn-wlcb-internal.modelverse.cn/v1',
+  '上海二 · VPC 内网': 'https://api-cn-sh2-internal.modelverse.cn/v1',
+  '洛杉矶 · VPC 内网': 'https://api-us-ca-internal.umodelverse.ai/v1',
+  '新加坡 · VPC 内网': 'https://api-sg-internal.umodelverse.ai/v1',
+  '法兰克福 · VPC 内网': 'https://api-ge-fra-internal.umodelverse.ai/v1',
+};
 
 enum TaskKind { image, video }
 
@@ -364,6 +382,13 @@ class WorkbenchState {
           imgModel: 'gpt-image-2.5-flare',
           vidModel: '',
           chatModel: 'gpt-4o-mini',
+        ),
+        ProviderId.astraFlow: ProviderConfig(
+          key: '',
+          baseUrl: 'https://api.modelverse.cn/v1',
+          imgModel: 'gemini-3.1-flash-image',
+          vidModel: '',
+          chatModel: '',
         ),
         ProviderId.openai: ProviderConfig(
           key: '',

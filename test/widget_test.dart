@@ -10,6 +10,20 @@ void main() {
     expect(IkunWorkbenchApp, isNotNull);
   });
 
+  test('AstraFlow endpoints and settings survive serialization', () {
+    final state = WorkbenchState()..platform = ProviderId.astraFlow;
+    expect(kAstraFlowEndpoints.length, 12);
+    expect(state.curCfg.baseUrl, kAstraFlowEndpoints['中国大陆 · 统一']);
+    state.curCfg.baseUrl = kAstraFlowEndpoints['海外 · 统一']!;
+    final restored = WorkbenchState.fromJsonMap(
+      jsonDecode(state.toJsonString()) as Map<String, dynamic>,
+    );
+    expect(restored.platform, ProviderId.astraFlow);
+    expect(restored.curCfg.baseUrl, 'https://api.umodelverse.ai/v1');
+    final legacy = WorkbenchState.fromJsonMap({});
+    expect(legacy.platforms[ProviderId.astraFlow], isNotNull);
+  });
+
   test('Wallpaper blur defaults to 0px', () {
     expect(WallpaperSettings().blur, 0.0);
     expect(WallpaperSettings.fromJson({}).blur, 0.0);
